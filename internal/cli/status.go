@@ -32,7 +32,7 @@ func newStatusCmd() *cobra.Command {
 			if !noSync {
 				enginesToSync := []string{res.EngineName}
 				if allEngines {
-					enginesToSync = []string{"rex", "t3", "opencode"}
+					enginesToSync = state.KnownEngines()
 				}
 				for _, engName := range enginesToSync {
 					if syncLive {
@@ -46,6 +46,7 @@ func newStatusCmd() *cobra.Command {
 			var st *state.State
 			var err error
 			untrackedEngine := make(map[string]string)
+			projectEngine := make(map[string]string)
 			if allEngines {
 				st = &state.State{
 					Version:  1,
@@ -78,11 +79,13 @@ func newStatusCmd() *cobra.Command {
 								pCopy.Tasks[k] = v
 							}
 							st.Projects[pName] = pCopy
+							projectEngine[pName] = engName
 							continue
 						}
 						if existing.RexSessionID == "" && pData.RexSessionID != "" {
 							existing.RexSessionID = pData.RexSessionID
 							existing.RexSessionLabel = pData.RexSessionLabel
+							projectEngine[pName] = engName
 						}
 						if existing.Tasks == nil {
 							existing.Tasks = make(map[string]state.TaskState)
@@ -169,7 +172,13 @@ func newStatusCmd() *cobra.Command {
 			fmt.Println(strings.Repeat("-", 80))
 			for pName, pData := range projects {
 				if len(pData.Tasks) == 0 && len(pData.UntrackedWindows) == 0 {
-					fmt.Printf("%-16s %-20s %-8s %-8s %-16s %s\n", pName, "(none)", "-", "-", "idle", "Rex session: "+pData.RexSessionID)
+					projEng := res.EngineName
+					if allEngines {
+						if mapped, ok := projectEngine[pName]; ok && mapped != "" {
+							projEng = mapped
+						}
+					}
+					fmt.Printf("%-16s %-20s %-8s %-8s %-16s %s\n", pName, "(none)", "-", "-", "idle", engineDisplayName(projEng)+" session: "+pData.RexSessionID)
 					continue
 				}
 				for tSlug, tData := range pData.Tasks {
@@ -207,9 +216,9 @@ func newStatusCmd() *cobra.Command {
 
 	cmd.Flags().StringVarP(&formatStr, "format", "f", "json", "Output format: json, brief, table")
 	cmd.Flags().StringVarP(&projectName, "project", "p", "", "Filter by project name")
-	cmd.Flags().BoolVar(&syncLive, "sync", false, "Reconcile cache with live Rex sessions and windows")
+	cmd.Flags().BoolVar(&syncLive, "sync", false, "Reconcile cache with live engine sessions and windows")
 	cmd.Flags().BoolVar(&noSync, "no-sync", false, "Skip automatic TTL reconciliation")
-	cmd.Flags().StringVar(&flagEngine, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&flagEngine, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 	cmd.Flags().BoolVar(&allEngines, "all-engines", false, "Show state across all engines")
 
 	return cmd

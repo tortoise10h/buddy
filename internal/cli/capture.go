@@ -75,7 +75,7 @@ func newCaptureCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&block, "block", "b", "", "Direct block ID")
 	cmd.Flags().IntVarP(&lines, "lines", "n", 100, "Number of trailing lines to capture")
 	cmd.Flags().BoolVar(&raw, "raw", false, "Print raw terminal output directly")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }

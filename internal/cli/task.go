@@ -185,7 +185,7 @@ func newTaskStartCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&agentName, "agent", "a", "", "Agent CLI to launch")
 	cmd.Flags().StringVarP(&modelName, "model", "M", "", "Model override for the worker agent (e.g. gemini-4-neon-high or provider/model)")
 	cmd.Flags().StringVar(&prompt, "prompt", "", "Initial prompt for worker agent")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 	cmd.Flags().BoolVar(&force, "force", false, "Bypass candidate duplicate guard and start a new task tab")
 
 	return cmd
@@ -216,10 +216,11 @@ func newTaskAdoptCmd() *cobra.Command {
 
 			engName := resolveActiveEngine(engineName)
 			var tb backend.TerminalBackend
-			if engName == "rex" {
-				tb = defaultRexBackend()
-				_ = reconcileRexWithBackend(cmd.Context(), tb)
-			} else if engName == "t3" {
+			switch engName {
+			case "rex", "herdr":
+				tb = terminalBackendForEngine(engName)
+				_ = reconcileTerminalBackend(cmd.Context(), engName, tb)
+			case "t3":
 				_ = syncT3Fn(cmd.Context())
 			}
 
@@ -651,7 +652,7 @@ func newTaskAdoptCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&windowSpec, "window", "w", "", "Window ID or label to adopt")
 	cmd.Flags().StringVarP(&taskSlug, "task", "t", "", "Task slug to assign (defaults to window label)")
 	cmd.Flags().StringVarP(&agentName, "agent", "a", "", "Worker agent running in the tab")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }
@@ -725,7 +726,7 @@ func newTaskUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&task, "task", "t", "", "Task slug")
 	cmd.Flags().StringVar(&status, "status", "", "New task status")
 	cmd.Flags().StringVar(&summary, "summary", "", "New task summary")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }
@@ -741,7 +742,7 @@ func newTaskCloseCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "close",
-		Short: "Close task tab in Rex and update state",
+		Short: "Close task tab/session and update state",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resolvedEngine := resolveActiveEngine(engineName)
 			var sessID, winID, projName, taskSlug, engName string
@@ -797,7 +798,7 @@ func newTaskCloseCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&task, "task", "t", "", "Task slug")
 	cmd.Flags().StringVarP(&window, "window", "w", "", "Direct window ID")
 	cmd.Flags().StringVarP(&session, "session", "s", "", "Direct session ID")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }

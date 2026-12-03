@@ -15,8 +15,8 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:   "buddy-ctl",
-	Short: "Controller CLI for Buddy, the multi-project Rex terminal orchestrator.",
-	Long:  "Controller CLI for Buddy, the multi-project Rex terminal orchestrator.",
+	Short: "Controller CLI for Buddy, the multi-project terminal & agent orchestrator.",
+	Long:  "Controller CLI for Buddy, the multi-project terminal & agent orchestrator.",
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 		cmd.Flags().VisitAll(func(f *pflag.Flag) {
 			if !f.Changed {
