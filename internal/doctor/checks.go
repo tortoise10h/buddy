@@ -563,6 +563,7 @@ func checkEngines(cfg *config.Config, probe *setup.ProbeResult) []CheckResult {
 	}
 	entries := []engEntry{
 		{"rex", probe.HasRex, probe.RexPath},
+		{"herdr", probe.HasHerdr, probe.HerdrPath},
 		{"opencode", probe.HasOpenCode, ocDetail},
 		{"t3", probe.HasT3, probe.T3Path},
 		{"wezterm", probe.HasWezTerm, probe.WezTermPath},
@@ -611,7 +612,7 @@ func checkHarnesses(cfg *config.Config, probe *setup.ProbeResult, lookPath func(
 	if defEngine == "" {
 		defEngine = "rex"
 	}
-	if config.IsNonTerminalEngine(defEngine) && !probe.HasRex && !probe.HasWezTerm {
+	if config.IsNonTerminalEngine(defEngine) && !probe.HasRex && !probe.HasHerdr && !probe.HasWezTerm {
 		return nil
 	}
 
@@ -642,8 +643,16 @@ func checkHarnesses(cfg *config.Config, probe *setup.ProbeResult, lookPath func(
 		}
 	}
 
-	orch := cfg.GetEffectiveOrchestratorAgent("rex")
-	worker := cfg.GetEffectiveWorkerAgent("rex")
+	termEngine := defEngine
+	if config.IsNonTerminalEngine(termEngine) {
+		if probe.HasHerdr && !probe.HasRex {
+			termEngine = "herdr"
+		} else {
+			termEngine = "rex"
+		}
+	}
+	orch := cfg.GetEffectiveOrchestratorAgent(termEngine)
+	worker := cfg.GetEffectiveWorkerAgent(termEngine)
 	return []CheckResult{
 		checkRole("orchestrator", orch),
 		checkRole("worker", worker),

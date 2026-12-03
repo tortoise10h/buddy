@@ -9,6 +9,7 @@ type HostKind string
 
 const (
 	HostRex      HostKind = "rex"
+	HostHerdr    HostKind = "herdr"
 	HostT3       HostKind = "t3"
 	HostOpenCode HostKind = "opencode"
 	HostUnknown  HostKind = "unknown"
@@ -26,6 +27,15 @@ var RexSignalVars = []string{
 	"REX_BLOCK",
 	"TERM_PROGRAM",
 	"REX_SERVER",
+}
+
+// HerdrSignalVars lists the environment variable names that indicate a Herdr (hc) host environment.
+// Inside managed panes, herdr-core sets HC_TERMINAL_ID and HC_TERMINAL_SOCKET (alongside TERM_PROGRAM=ghostty).
+// Client-side targeting vars (HC_SESSION, HC_SOCKET) and legacy herdr vars (HERDR_ENV) are intentionally excluded
+// to prevent false positives outside hc-hosted panes.
+var HerdrSignalVars = []string{
+	"HC_TERMINAL_ID",
+	"HC_TERMINAL_SOCKET",
 }
 
 // T3SignalVars lists the environment variable names that indicate a T3 host environment.
@@ -58,7 +68,7 @@ var OpenCodeSignalVars = []string{
 // DetectHostFromEnv is a pure function that inspects the environment using getEnv.
 // It never touches the filesystem (~/.t3, ~/.buddy, ~/.local/state/opencode) or makes network calls.
 // If multiple signals are detected, the innermost desktop/session host wins deterministically:
-// OpenCode > T3 > Rex.
+// OpenCode > T3 > Herdr > Rex.
 func DetectHostFromEnv(getEnv func(string) string) HostInfo {
 	if getEnv == nil {
 		getEnv = os.Getenv
@@ -66,6 +76,7 @@ func DetectHostFromEnv(getEnv func(string) string) HostInfo {
 
 	signals := make(map[string]string)
 	rexMatches := make(map[string]string)
+	herdrMatches := make(map[string]string)
 	t3Matches := make(map[string]string)
 	openCodeMatches := make(map[string]string)
 
@@ -82,6 +93,15 @@ func DetectHostFromEnv(getEnv func(string) string) HostInfo {
 			continue
 		}
 		rexMatches[v] = val
+		signals[v] = val
+	}
+
+	for _, v := range HerdrSignalVars {
+		val := getEnv(v)
+		if val == "" {
+			continue
+		}
+		herdrMatches[v] = val
 		signals[v] = val
 	}
 
@@ -133,7 +153,7 @@ func DetectHostFromEnv(getEnv func(string) string) HostInfo {
 
 	if len(openCodeMatches) > 0 {
 		details := "detected OpenCode host environment"
-		if len(rexMatches) > 0 || len(t3Matches) > 0 {
+		if len(rexMatches) > 0 || len(herdrMatches) > 0 || len(t3Matches) > 0 {
 			details = "conflicting host signals detected; OpenCode selected as innermost context"
 		}
 		return HostInfo{
@@ -145,11 +165,28 @@ func DetectHostFromEnv(getEnv func(string) string) HostInfo {
 
 	if len(t3Matches) > 0 {
 		details := "detected T3 host environment"
-		if len(rexMatches) > 0 {
+		switch {
+		case len(rexMatches) > 0 && len(herdrMatches) > 0:
+			details = "conflicting host signals detected; T3 selected as innermost context"
+		case len(rexMatches) > 0:
 			details = "conflicting Rex and T3 signals detected; T3 selected as innermost context"
+		case len(herdrMatches) > 0:
+			details = "conflicting Herdr and T3 signals detected; T3 selected as innermost context"
 		}
 		return HostInfo{
 			Kind:    HostT3,
+			Signals: signals,
+			Details: details,
+		}
+	}
+
+	if len(herdrMatches) > 0 {
+		details := "detected Herdr host environment"
+		if len(rexMatches) > 0 {
+			details = "conflicting Rex and Herdr signals detected; Herdr selected as innermost context"
+		}
+		return HostInfo{
+			Kind:    HostHerdr,
 			Signals: signals,
 			Details: details,
 		}

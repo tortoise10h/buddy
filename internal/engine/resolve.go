@@ -39,7 +39,7 @@ func (r EngineResolution) WarnUnknownHost(w io.Writer) {
 // ResolveEngine implements the 5-tier adaptive engine selection precedence:
 // 1. Explicit CLI flag (--engine)
 // 2. Environment override (BUDDY_ENGINE, then BUDDY_WORKER_BACKEND)
-// 3. Host environment detection (Rex -> rex, T3 -> t3)
+// 3. Host environment detection (Rex -> rex, Herdr -> herdr, T3 -> t3, OpenCode -> opencode)
 // 4. User configuration (cfg.DefaultEngine)
 // 5. Fallback default ("rex")
 func ResolveEngine(flagEngine string, getEnv func(string) string, cfg *config.Config) EngineResolution {
@@ -79,6 +79,12 @@ func ResolveEngine(flagEngine string, getEnv func(string) string, cfg *config.Co
 	case host.HostRex:
 		return EngineResolution{
 			EngineName: "rex",
+			Source:     SourceHostDetection,
+			HostInfo:   hostInfo,
+		}
+	case host.HostHerdr:
+		return EngineResolution{
+			EngineName: "herdr",
 			Source:     SourceHostDetection,
 			HostInfo:   hostInfo,
 		}

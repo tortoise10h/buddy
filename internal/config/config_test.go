@@ -226,3 +226,83 @@ func TestConfig_DesktopNotificationsDefaultOffAndOverrides(t *testing.T) {
 		t.Fatalf("expected minimal config without notifications to default to disabled")
 	}
 }
+
+func TestConfig_HerdrParityWithRex(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", tmpDir)
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+
+	if IsNonTerminalEngine("herdr") {
+		t.Fatalf("expected IsNonTerminalEngine(herdr) == false")
+	}
+	if got := cfg.GetSessionName("herdr"); got != "Buddy" {
+		t.Errorf("GetSessionName(herdr) = %q, want Buddy", got)
+	}
+	if got := cfg.GetCaptureLines("herdr"); got != 120 {
+		t.Errorf("GetCaptureLines(herdr) = %d, want 120", got)
+	}
+	if got := cfg.GetEffectiveOrchestratorAgent("herdr"); got != "agy" {
+		t.Errorf("GetEffectiveOrchestratorAgent(herdr) = %q, want agy", got)
+	}
+	if got := cfg.GetEffectiveWorkerAgent("herdr"); got != "agy" {
+		t.Errorf("GetEffectiveWorkerAgent(herdr) = %q, want agy", got)
+	}
+
+	// SetTerminalAgents updates herdr alongside rex and wezterm.
+	cfg.SetTerminalAgents("claude", "pi")
+	for _, eng := range []string{"rex", "herdr", "wezterm"} {
+		if got := cfg.GetEffectiveOrchestratorAgent(eng); got != "claude" {
+			t.Errorf("%s orchestrator = %q, want claude", eng, got)
+		}
+		if got := cfg.GetEffectiveWorkerAgent(eng); got != "pi" {
+			t.Errorf("%s worker = %q, want pi", eng, got)
+		}
+	}
+
+	// Dot-notation SetPath/GetPath on engines.herdr.* persists cleanly.
+	if err := cfg.SetPath("engines.herdr.worker_agent", "codex"); err != nil {
+		t.Fatalf("SetPath engines.herdr.worker_agent failed: %v", err)
+	}
+	if err := cfg.SetPath("engines.herdr.session_name", "CustomHerdr"); err != nil {
+		t.Fatalf("SetPath engines.herdr.session_name failed: %v", err)
+	}
+	reloaded, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("reloaded LoadConfig failed: %v", err)
+	}
+	if got := reloaded.GetEffectiveWorkerAgent("herdr"); got != "codex" {
+		t.Errorf("reloaded herdr worker = %q, want codex", got)
+	}
+	if got := reloaded.GetSessionName("herdr"); got != "CustomHerdr" {
+		t.Errorf("reloaded herdr session_name = %q, want CustomHerdr", got)
+	}
+
+	// Legacy config.json without engines.herdr still inherits herdr defaults on LoadConfig.
+	legacyJSON := `{
+  "version": 2,
+  "default_engine": "rex",
+  "engines": {
+    "rex": {"session_name": "Buddy", "capture_lines": 120, "orchestrator_agent": "agy", "worker_agent": "agy"}
+  }
+}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "config.json"), []byte(legacyJSON), 0644); err != nil {
+		t.Fatalf("write legacy config failed: %v", err)
+	}
+	fromLegacy, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig legacy failed: %v", err)
+	}
+	if got := fromLegacy.GetSessionName("herdr"); got != "Buddy" {
+		t.Errorf("legacy GetSessionName(herdr) = %q, want Buddy", got)
+	}
+	if got := fromLegacy.GetCaptureLines("herdr"); got != 120 {
+		t.Errorf("legacy GetCaptureLines(herdr) = %d, want 120", got)
+	}
+	if got := fromLegacy.GetEffectiveWorkerAgent("herdr"); got != "agy" {
+		t.Errorf("legacy GetEffectiveWorkerAgent(herdr) = %q, want agy", got)
+	}
+}
