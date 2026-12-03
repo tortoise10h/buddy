@@ -205,24 +205,29 @@ func isRPCProtocolError(err error) bool {
 	return errors.As(err, &rpcErr)
 }
 
-func isNotFoundError(err error) bool {
+func isErrorKind(err error, kind string) bool {
 	if err == nil {
 		return false
 	}
 	var rpcErr *RPCError
 	if errors.As(err, &rpcErr) {
-		return rpcErr.Kind == "not_found" || rpcErr.Message == "not_found"
+		return rpcErr.Kind == kind || rpcErr.Message == kind
 	}
-	return strings.Contains(err.Error(), "not_found")
+	return strings.Contains(err.Error(), kind)
+}
+
+func isNotFoundError(err error) bool {
+	return isErrorKind(err, "not_found")
 }
 
 func isNameTakenError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var rpcErr *RPCError
-	if errors.As(err, &rpcErr) {
-		return rpcErr.Kind == "name_taken" || rpcErr.Message == "name_taken"
-	}
-	return strings.Contains(err.Error(), "name_taken")
+	return isErrorKind(err, "name_taken")
+}
+
+func isLiveError(err error) bool {
+	return isErrorKind(err, "live")
+}
+
+func isFinishedError(err error) bool {
+	return isErrorKind(err, "finished")
 }

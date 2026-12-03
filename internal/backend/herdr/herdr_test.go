@@ -613,10 +613,12 @@ func TestHerdrBackend_Send(t *testing.T) {
 	}
 }
 
-func TestHerdrBackend_FocusAndOpenDevSplit(t *testing.T) {
-	b := NewHerdrBackend()
+func TestHerdrBackend_FocusAndOpenDevSplit_HeadlessFallback(t *testing.T) {
+	b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+		return "", errors.New("no Herdr window")
+	}))
 	if err := b.Focus(context.Background(), "hc:buddy", "t1"); err != nil {
-		t.Fatalf("Focus() should be a no-op, got %v", err)
+		t.Fatalf("Focus() should be a no-op when headless, got %v", err)
 	}
 	if _, err := b.OpenDevSplit(context.Background(), "hc:buddy", "t1", "/repo", "npm run dev"); !errors.Is(err, errors.ErrUnsupported) {
 		t.Fatalf("OpenDevSplit() error = %v, want errors.ErrUnsupported", err)
@@ -791,4 +793,683 @@ func containsArg(args []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestHerdrBackend_AppBinAndIsolation(t *testing.T) {
+	t.Run("binary resolution precedence", func(t *testing.T) {
+		t.Setenv("BUDDY_HERDR_APP_BIN", "/env/herdr-app")
+		b := NewHerdrBackend(WithAppBinPath("/opt/herdr-app"), WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			return "", nil
+		}))
+		if got := b.getHerdrAppBin(); got != "/opt/herdr-app" {
+			t.Fatalf("getHerdrAppBin() = %q, want /opt/herdr-app", got)
+		}
+
+		b2 := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			return "", nil
+		}))
+		if got := b2.getHerdrAppBin(); got != "/env/herdr-app" {
+			t.Fatalf("getHerdrAppBin() = %q, want /env/herdr-app", got)
+		}
+	})
+
+	t.Run("WithRunner isolates appRunner and rpcClient", func(t *testing.T) {
+		b := NewHerdrBackend(WithRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			return `{}`, nil
+		}))
+		if b.appRunner != nil || b.rpcClient != nil {
+			t.Fatalf("expected appRunner and rpcClient to be nil when only WithRunner is set")
+		}
+		if b.isAppRunning(context.Background()) {
+			t.Fatalf("expected isAppRunning() == false when appRunner is nil")
+		}
+	})
+
+	t.Run("WithRPCClient isolates appRunner and runner", func(t *testing.T) {
+		b := NewHerdrBackend(WithRPCClient(&mockRPCClient{}))
+		if b.appRunner != nil || b.runner != nil {
+			t.Fatalf("expected appRunner and runner to be nil when only WithRPCClient is set")
+		}
+	})
+
+	t.Run("WithAppRunner isolates hc runner and rpcClient", func(t *testing.T) {
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			return `{}`, nil
+		}))
+		if b.runner != nil || b.rpcClient != nil {
+			t.Fatalf("expected hc runner and rpcClient to be nil when only WithAppRunner is set")
+		}
+	})
+}
+
+func TestHerdrBackend_EnsureSession_AppRunning(t *testing.T) {
+	t.Run("matches existing space by name case-insensitively", func(t *testing.T) {
+		var appCalls [][]string
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			appCalls = append(appCalls, append([]string(nil), args...))
+			switch args[0] {
+			case "status":
+				return `{"space":"sp1"}`, nil
+			case "ls":
+				return `{"spaces":[{"id":"sp_remote","name":"Buddy","folder":"/srv/buddy","machine":"vps","tabs":[]},{"id":"sp1","name":"Buddy","folder":"/repo/buddy","machine":null,"tabs":[]}]}`, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}))
+
+		sess, err := b.EnsureSession(context.Background(), "buddy", "/other/path")
+		if err != nil {
+			t.Fatalf("EnsureSession failed: %v", err)
+		}
+		want := backend.SessionInfo{SessionID: "sp1", Name: "Buddy", Path: "/repo/buddy"}
+		if sess != want {
+			t.Fatalf("EnsureSession = %+v, want %+v", sess, want)
+		}
+		wantCalls := [][]string{{"status"}, {"ls"}}
+		if !reflect.DeepEqual(appCalls, wantCalls) {
+			t.Fatalf("appCalls = %#v, want %#v", appCalls, wantCalls)
+		}
+	})
+
+	t.Run("matches existing space by cleaned folder path", func(t *testing.T) {
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return `{"spaces":[{"id":"sp2","name":"custom-label","folder":"/repo/buddy/","machine":null,"tabs":[]}]}`, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}))
+
+		sess, err := b.EnsureSession(context.Background(), "buddy", "/repo/buddy")
+		if err != nil {
+			t.Fatalf("EnsureSession failed: %v", err)
+		}
+		want := backend.SessionInfo{SessionID: "sp2", Name: "custom-label", Path: "/repo/buddy/"}
+		if sess != want {
+			t.Fatalf("EnsureSession = %+v, want %+v", sess, want)
+		}
+	})
+
+	t.Run("creates new space with --focus false when no match", func(t *testing.T) {
+		var appCalls [][]string
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			appCalls = append(appCalls, append([]string(nil), args...))
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return `{"spaces":[]}`, nil
+			case "do":
+				return `{"space":"sp_new","tab":"tb1","terminal":"t1"}`, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}))
+
+		sess, err := b.EnsureSession(context.Background(), "api", "/repo/api")
+		if err != nil {
+			t.Fatalf("EnsureSession failed: %v", err)
+		}
+		want := backend.SessionInfo{SessionID: "sp_new", Name: "api", Path: "/repo/api"}
+		if sess != want {
+			t.Fatalf("EnsureSession = %+v, want %+v", sess, want)
+		}
+		wantCalls := [][]string{
+			{"status"},
+			{"ls"},
+			{"do", "space.new", "--name", "api", "--folder", "/repo/api", "--focus", "false"},
+		}
+		if !reflect.DeepEqual(appCalls, wantCalls) {
+			t.Fatalf("appCalls = %#v, want %#v", appCalls, wantCalls)
+		}
+	})
+
+	t.Run("falls back to headless hc:<project> when herdr-app status fails", func(t *testing.T) {
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			return "", errors.New("herdr-app: no Herdr window")
+		}))
+		sess, err := b.EnsureSession(context.Background(), "buddy", "/repo/buddy")
+		if err != nil {
+			t.Fatalf("EnsureSession failed: %v", err)
+		}
+		want := backend.SessionInfo{SessionID: "hc:buddy", Name: "buddy", Path: "/repo/buddy"}
+		if sess != want {
+			t.Fatalf("EnsureSession = %+v, want %+v", sess, want)
+		}
+	})
+}
+
+func TestHerdrBackend_ListSessionsAndWindows_HybridMerge(t *testing.T) {
+	appLSJSON := `{
+		"spaces": [
+			{
+				"id": "sp1",
+				"name": "buddy",
+				"folder": "/repo/buddy",
+				"machine": null,
+				"tabs": [
+					{
+						"id": "tb1",
+						"name": "1",
+						"terminals": [
+							{"terminal": "t1", "pane": "p1", "status": null, "app": null, "sub_agents": [{"terminal": "t1a", "pane": null}]}
+						]
+					},
+					{
+						"id": "tb2",
+						"name": "feat-hybrid",
+						"terminals": [
+							{"terminal": "t2", "pane": "p2", "status": "working", "app": "claude", "sub_agents": []}
+						]
+					}
+				]
+			},
+			{
+				"id": "sp2",
+				"name": "empty-space",
+				"folder": "/repo/empty",
+				"machine": null,
+				"tabs": []
+			}
+		]
+	}`
+
+	rpc := &mockRPCClient{
+		handler: func(ctx context.Context, method string, params map[string]any) (any, error) {
+			if method != "terminal.list" {
+				t.Fatalf("unexpected rpc method: %s", method)
+			}
+			return hcListResult{
+				Terminals: []hcTerminal{
+					{Address: "t1", Cwd: "/repo/buddy", State: "live", Labels: map[string]string{"herdr.space": "sp1"}},
+					{Address: "t1a", Cwd: "/repo/buddy", State: "live", Labels: map[string]string{}},
+					{Address: "t2", Cwd: "/repo/buddy", State: "live", Labels: map[string]string{"buddy.project": "buddy", "buddy.task": "feat-hybrid", "herdr.space": "sp1"}},
+					// Headless terminal belonging to buddy via buddy.project label
+					{Address: "t3", Cwd: "/repo/buddy", State: "live", Labels: map[string]string{"buddy.project": "buddy", "buddy.task": "legacy-task"}},
+					// Headless terminal opted into sp2 via herdr.space
+					{Address: "t4", Cwd: "/repo/empty", State: "live", Labels: map[string]string{"herdr.space": "sp2", "buddy.task": "opt-in"}},
+					// Headless-only terminal for another project
+					{Address: "t5", Cwd: "/repo/worker", State: "live", Labels: map[string]string{"buddy.project": "worker", "buddy.task": "bg-job"}},
+				},
+			}, nil
+		},
+	}
+
+	b := NewHerdrBackend(
+		WithRPCClient(rpc),
+		WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return appLSJSON, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}),
+	)
+
+	sessions, err := b.ListSessions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessions failed: %v", err)
+	}
+	wantSessions := []backend.SessionInfo{
+		{SessionID: "sp1", Name: "buddy", Path: "/repo/buddy"},
+		{SessionID: "sp2", Name: "empty-space", Path: "/repo/empty"},
+		{SessionID: "hc:worker", Name: "worker", Path: "/repo/worker"},
+	}
+	if !reflect.DeepEqual(sessions, wantSessions) {
+		t.Fatalf("ListSessions = %+v, want %+v", sessions, wantSessions)
+	}
+
+	sp1Wins, err := b.ListWindows(context.Background(), "sp1")
+	if err != nil {
+		t.Fatalf("ListWindows(sp1) failed: %v", err)
+	}
+	wantSp1Wins := []backend.WindowInfo{
+		{WindowID: "t1", Label: "shell", SessionID: "sp1", BlockIDs: []string{"t1"}},
+		{WindowID: "t2", Label: "feat-hybrid", SessionID: "sp1", BlockIDs: []string{"t2"}},
+		{WindowID: "t3", Label: "legacy-task", SessionID: "sp1", BlockIDs: []string{"t3"}},
+	}
+	if !reflect.DeepEqual(sp1Wins, wantSp1Wins) {
+		t.Fatalf("ListWindows(sp1) = %+v, want %+v", sp1Wins, wantSp1Wins)
+	}
+
+	sp2Wins, err := b.ListWindows(context.Background(), "sp2")
+	if err != nil {
+		t.Fatalf("ListWindows(sp2) failed: %v", err)
+	}
+	wantSp2Wins := []backend.WindowInfo{
+		{WindowID: "t4", Label: "opt-in", SessionID: "sp2", BlockIDs: []string{"t4"}},
+	}
+	if !reflect.DeepEqual(sp2Wins, wantSp2Wins) {
+		t.Fatalf("ListWindows(sp2) = %+v, want %+v", sp2Wins, wantSp2Wins)
+	}
+
+	// Mixed hc:<project> query also sees space terminals + headless buddy terminals
+	hcBuddyWins, err := b.ListWindows(context.Background(), "hc:buddy")
+	if err != nil {
+		t.Fatalf("ListWindows(hc:buddy) failed: %v", err)
+	}
+	wantHCBuddyWins := []backend.WindowInfo{
+		{WindowID: "t1", Label: "shell", SessionID: "hc:buddy", BlockIDs: []string{"t1"}},
+		{WindowID: "t2", Label: "feat-hybrid", SessionID: "hc:buddy", BlockIDs: []string{"t2"}},
+		{WindowID: "t3", Label: "legacy-task", SessionID: "hc:buddy", BlockIDs: []string{"t3"}},
+	}
+	if !reflect.DeepEqual(hcBuddyWins, wantHCBuddyWins) {
+		t.Fatalf("ListWindows(hc:buddy) = %+v, want %+v", hcBuddyWins, wantHCBuddyWins)
+	}
+
+	workerWins, err := b.ListWindows(context.Background(), "hc:worker")
+	if err != nil {
+		t.Fatalf("ListWindows(hc:worker) failed: %v", err)
+	}
+	wantWorkerWins := []backend.WindowInfo{
+		{WindowID: "t5", Label: "bg-job", SessionID: "hc:worker", BlockIDs: []string{"t5"}},
+	}
+	if !reflect.DeepEqual(workerWins, wantWorkerWins) {
+		t.Fatalf("ListWindows(hc:worker) = %+v, want %+v", workerWins, wantWorkerWins)
+	}
+}
+
+func TestHerdrBackend_CreateTaskWindow_AppRunning(t *testing.T) {
+	t.Run("creates tab in existing sp... space and applies hc labels via RPC", func(t *testing.T) {
+		var appCalls [][]string
+		rpc := &mockRPCClient{
+			handler: func(ctx context.Context, method string, params map[string]any) (any, error) {
+				if method != "terminal.label" {
+					t.Fatalf("unexpected rpc method: %s", method)
+				}
+				return map[string]any{}, nil
+			},
+		}
+		b := NewHerdrBackend(
+			WithRPCClient(rpc),
+			WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+				appCalls = append(appCalls, append([]string(nil), args...))
+				switch args[0] {
+				case "status":
+					return `{}`, nil
+				case "ls":
+					return `{"spaces":[{"id":"sp1","name":"buddy","folder":"/repo/buddy","tabs":[]}]}`, nil
+				case "do":
+					return `{"tab":"tb9","terminal":"t9"}`, nil
+				default:
+					t.Fatalf("unexpected app call: %v", args)
+					return "", nil
+				}
+			}),
+		)
+
+		winID, blkID, err := b.CreateTaskWindow(context.Background(), "sp1", "feat-ui", "/repo/buddy", []string{"agy", "--yolo"})
+		if err != nil {
+			t.Fatalf("CreateTaskWindow failed: %v", err)
+		}
+		if winID != "t9" || blkID != "t9" {
+			t.Fatalf("got (%q, %q), want (t9, t9)", winID, blkID)
+		}
+
+		wantAppCalls := [][]string{
+			{"status"},
+			{"ls"},
+			{"do", "tab.new", "--space", "sp1", "--name", "feat-ui", "--folder", "/repo/buddy", "--argv", `["agy","--yolo"]`, "--focus", "false"},
+		}
+		if !reflect.DeepEqual(appCalls, wantAppCalls) {
+			t.Fatalf("appCalls = %#v, want %#v", appCalls, wantAppCalls)
+		}
+		if len(rpc.calls) != 1 || rpc.calls[0].method != "terminal.label" {
+			t.Fatalf("expected 1 terminal.label RPC call, got %+v", rpc.calls)
+		}
+		if rpc.calls[0].params["terminal"] != "t9" {
+			t.Fatalf("expected terminal=t9, got %v", rpc.calls[0].params["terminal"])
+		}
+		wantLabels := map[string]any{
+			"buddy.project": "buddy",
+			"buddy.task":    "feat-ui",
+			"where":         "buddy / feat-ui",
+		}
+		if !reflect.DeepEqual(rpc.calls[0].params["labels"], wantLabels) {
+			t.Fatalf("labels = %#v, want %#v", rpc.calls[0].params["labels"], wantLabels)
+		}
+	})
+
+	t.Run("migrates hc:<project> by ensuring space first and labels via CLI when RPC unset", func(t *testing.T) {
+		var appCalls [][]string
+		var hcCalls [][]string
+		b := NewHerdrBackend(
+			WithRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+				hcCalls = append(hcCalls, append([]string(nil), args...))
+				return `{}`, nil
+			}),
+			WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+				appCalls = append(appCalls, append([]string(nil), args...))
+				switch args[0] {
+				case "status":
+					return `{}`, nil
+				case "ls":
+					return `{"spaces":[]}`, nil
+				case "do":
+					switch args[1] {
+					case "space.new":
+						return `{"space":"sp_migrated","tab":"tb1","terminal":"t1"}`, nil
+					case "tab.new":
+						return `{"tab":"tb2","terminal":"t10"}`, nil
+					}
+				}
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}),
+		)
+
+		winID, blkID, err := b.CreateTaskWindow(context.Background(), "hc:api", "fix-auth", "/repo/api", nil)
+		if err != nil {
+			t.Fatalf("CreateTaskWindow failed: %v", err)
+		}
+		if winID != "t10" || blkID != "t10" {
+			t.Fatalf("got (%q, %q), want (t10, t10)", winID, blkID)
+		}
+
+		wantAppCalls := [][]string{
+			{"status"},
+			{"ls"},
+			{"do", "space.new", "--name", "api", "--folder", "/repo/api", "--focus", "false"},
+			{"do", "tab.new", "--space", "sp_migrated", "--name", "fix-auth", "--folder", "/repo/api", "--focus", "false"},
+		}
+		if !reflect.DeepEqual(appCalls, wantAppCalls) {
+			t.Fatalf("appCalls = %#v, want %#v", appCalls, wantAppCalls)
+		}
+		wantHCCalls := [][]string{
+			{"label", "t10", "buddy.project=api", "buddy.task=fix-auth", "where=api / fix-auth", "--json"},
+		}
+		if !reflect.DeepEqual(hcCalls, wantHCCalls) {
+			t.Fatalf("hcCalls = %#v, want %#v", hcCalls, wantHCCalls)
+		}
+	})
+}
+
+func TestHerdrBackend_Focus_AppRunning(t *testing.T) {
+	lsJSON := `{"spaces":[{"id":"sp1","name":"buddy","folder":"/repo","tabs":[{"id":"tb1","name":"task1","terminals":[{"terminal":"t1","pane":"p1","sub_agents":[{"terminal":"t2","pane":null,"sub_agents":[{"terminal":"t3"}]}]}]}]}]}`
+
+	t.Run("focuses pane terminal via pane.focus", func(t *testing.T) {
+		var appCalls [][]string
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			appCalls = append(appCalls, append([]string(nil), args...))
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return lsJSON, nil
+			case "do":
+				return `{}`, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}))
+
+		if err := b.Focus(context.Background(), "sp1", "t1"); err != nil {
+			t.Fatalf("Focus(t1) failed: %v", err)
+		}
+		want := [][]string{{"status"}, {"ls"}, {"do", "pane.focus", "--terminal", "t1"}}
+		if !reflect.DeepEqual(appCalls, want) {
+			t.Fatalf("appCalls = %#v, want %#v", appCalls, want)
+		}
+	})
+
+	t.Run("focuses sub_agent via agent.focus", func(t *testing.T) {
+		var appCalls [][]string
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			appCalls = append(appCalls, append([]string(nil), args...))
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return lsJSON, nil
+			case "do":
+				return `{}`, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}))
+
+		if err := b.Focus(context.Background(), "sp1", "t3"); err != nil {
+			t.Fatalf("Focus(t3) failed: %v", err)
+		}
+		want := [][]string{{"status"}, {"ls"}, {"do", "agent.focus", "--terminal", "t3"}}
+		if !reflect.DeepEqual(appCalls, want) {
+			t.Fatalf("appCalls = %#v, want %#v", appCalls, want)
+		}
+	})
+
+	t.Run("headless terminal absent from herdr-app ls is a no-op", func(t *testing.T) {
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return lsJSON, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}))
+		if err := b.Focus(context.Background(), "hc:other", "t99"); err != nil {
+			t.Fatalf("Focus(t99) failed: %v", err)
+		}
+	})
+}
+
+func TestHerdrBackend_OpenDevSplit_AppRunning(t *testing.T) {
+	lsJSON := `{"spaces":[{"id":"sp1","name":"buddy","folder":"/repo","tabs":[{"id":"tb1","name":"task1","terminals":[{"terminal":"t1","pane":"p12","sub_agents":[{"terminal":"t2"}]}]}]}]}`
+
+	t.Run("splits pane right with /bin/sh -lc and cwd", func(t *testing.T) {
+		var appCalls [][]string
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			appCalls = append(appCalls, append([]string(nil), args...))
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return lsJSON, nil
+			case "do":
+				return `{"pane":"p13","terminal":"t13"}`, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}))
+
+		splitID, err := b.OpenDevSplit(context.Background(), "sp1", "t1", "/repo/it's app", "npm run dev")
+		if err != nil {
+			t.Fatalf("OpenDevSplit failed: %v", err)
+		}
+		if splitID != "t13" {
+			t.Fatalf("splitID = %q, want t13", splitID)
+		}
+
+		wantArgv, _ := json.Marshal([]string{"/bin/sh", "-lc", `cd '/repo/it'\''s app' && npm run dev`})
+		want := [][]string{
+			{"status"},
+			{"ls"},
+			{"do", "pane.split", "--direction", "right", "--pane", "p12", "--argv", string(wantArgv)},
+		}
+		if !reflect.DeepEqual(appCalls, want) {
+			t.Fatalf("appCalls = %#v, want %#v", appCalls, want)
+		}
+	})
+
+	t.Run("splits pane right without cd when cwd is empty", func(t *testing.T) {
+		var gotArgs []string
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return lsJSON, nil
+			case "do":
+				gotArgs = append([]string(nil), args...)
+				return `{"pane":"p14","terminal":"t14"}`, nil
+			default:
+				return "", nil
+			}
+		}))
+
+		splitID, err := b.OpenDevSplit(context.Background(), "sp1", "t1", "", "npm run dev")
+		if err != nil {
+			t.Fatalf("OpenDevSplit failed: %v", err)
+		}
+		if splitID != "t14" {
+			t.Fatalf("splitID = %q, want t14", splitID)
+		}
+		wantArgv, _ := json.Marshal([]string{"/bin/sh", "-lc", "npm run dev"})
+		want := []string{"do", "pane.split", "--direction", "right", "--pane", "p12", "--argv", string(wantArgv)}
+		if !reflect.DeepEqual(gotArgs, want) {
+			t.Fatalf("gotArgs = %#v, want %#v", gotArgs, want)
+		}
+	})
+
+	t.Run("sub-agent without pane returns ErrUnsupported", func(t *testing.T) {
+		b := NewHerdrBackend(WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+			switch args[0] {
+			case "status":
+				return `{}`, nil
+			case "ls":
+				return lsJSON, nil
+			default:
+				t.Fatalf("unexpected app call: %v", args)
+				return "", nil
+			}
+		}))
+
+		if _, err := b.OpenDevSplit(context.Background(), "sp1", "t2", "/repo", "npm run dev"); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("OpenDevSplit(sub_agent) err = %v, want errors.ErrUnsupported", err)
+		}
+	})
+}
+
+func TestHerdrBackend_Close_AppRunning(t *testing.T) {
+	lsJSON := `{"spaces":[{"id":"sp1","name":"buddy","folder":"/repo","tabs":[{"id":"tb1","name":"task1","terminals":[{"terminal":"t5","pane":"p5","sub_agents":[{"terminal":"t6"}]}]}]}]}`
+
+	t.Run("closes pane via pane.close and handles already-removed terminal on rm", func(t *testing.T) {
+		var appCalls [][]string
+		var rpcMethods []string
+		rpc := &mockRPCClient{
+			handler: func(ctx context.Context, method string, params map[string]any) (any, error) {
+				rpcMethods = append(rpcMethods, method)
+				if method == "terminal.rm" {
+					return nil, &RPCError{Code: -32000, Message: "not_found", Kind: "not_found"}
+				}
+				return nil, nil
+			},
+		}
+		b := NewHerdrBackend(
+			WithRPCClient(rpc),
+			WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+				appCalls = append(appCalls, append([]string(nil), args...))
+				switch args[0] {
+				case "status":
+					return `{}`, nil
+				case "ls":
+					return lsJSON, nil
+				case "do":
+					return `{}`, nil
+				default:
+					return "", nil
+				}
+			}),
+		)
+
+		if err := b.Close(context.Background(), "sp1", "t5"); err != nil {
+			t.Fatalf("Close(t5) failed: %v", err)
+		}
+		wantApp := [][]string{{"status"}, {"ls"}, {"do", "pane.close", "--pane", "p5"}}
+		if !reflect.DeepEqual(appCalls, wantApp) {
+			t.Fatalf("appCalls = %#v, want %#v", appCalls, wantApp)
+		}
+		wantRPC := []string{"terminal.rm"}
+		if !reflect.DeepEqual(rpcMethods, wantRPC) {
+			t.Fatalf("rpcMethods = %v, want %v", rpcMethods, wantRPC)
+		}
+	})
+
+	t.Run("kills and removes if terminal still live after pane.close", func(t *testing.T) {
+		var rpcMethods []string
+		rmAttempts := 0
+		rpc := &mockRPCClient{
+			handler: func(ctx context.Context, method string, params map[string]any) (any, error) {
+				rpcMethods = append(rpcMethods, method)
+				if method == "terminal.rm" {
+					rmAttempts++
+					if rmAttempts == 1 {
+						return nil, &RPCError{Code: -32000, Message: "live", Kind: "live"}
+					}
+					return nil, nil
+				}
+				return nil, nil
+			},
+		}
+		b := NewHerdrBackend(
+			WithRPCClient(rpc),
+			WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+				switch args[0] {
+				case "status":
+					return `{}`, nil
+				case "ls":
+					return lsJSON, nil
+				case "do":
+					return `{}`, nil
+				default:
+					return "", nil
+				}
+			}),
+		)
+
+		if err := b.Close(context.Background(), "sp1", "t5"); err != nil {
+			t.Fatalf("Close(t5) failed: %v", err)
+		}
+		wantRPC := []string{"terminal.rm", "terminal.kill", "terminal.rm"}
+		if !reflect.DeepEqual(rpcMethods, wantRPC) {
+			t.Fatalf("rpcMethods = %v, want %v", rpcMethods, wantRPC)
+		}
+	})
+
+	t.Run("sub-agent without pane falls back to kill + rm", func(t *testing.T) {
+		var rpcMethods []string
+		rpc := &mockRPCClient{
+			handler: func(ctx context.Context, method string, params map[string]any) (any, error) {
+				rpcMethods = append(rpcMethods, method)
+				return nil, nil
+			},
+		}
+		b := NewHerdrBackend(
+			WithRPCClient(rpc),
+			WithAppRunner(func(ctx context.Context, name string, args ...string) (string, error) {
+				switch args[0] {
+				case "status":
+					return `{}`, nil
+				case "ls":
+					return lsJSON, nil
+				default:
+					t.Fatalf("unexpected app call: %v", args)
+					return "", nil
+				}
+			}),
+		)
+
+		if err := b.Close(context.Background(), "sp1", "t6"); err != nil {
+			t.Fatalf("Close(t6) failed: %v", err)
+		}
+		wantRPC := []string{"terminal.kill", "terminal.rm"}
+		if !reflect.DeepEqual(rpcMethods, wantRPC) {
+			t.Fatalf("rpcMethods = %v, want %v", rpcMethods, wantRPC)
+		}
+	})
 }

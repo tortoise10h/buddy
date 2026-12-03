@@ -35,15 +35,18 @@ type Option func(*HerdrBackend)
 // on top of herdr-core (hc), preferring Unix socket JSON-RPC 2.0 with CLI fallback.
 type HerdrBackend struct {
 	binPath    string
+	appBinPath string
 	socketPath string
 	callerID   string
 
 	runner    Runner
+	appRunner Runner
 	rpcClient RPCClient
 
-	hasCustomRunner bool
-	hasCustomRPC    bool
-	hasCustomSocket bool
+	hasCustomRunner    bool
+	hasCustomAppRunner bool
+	hasCustomRPC       bool
+	hasCustomSocket    bool
 }
 
 var (
@@ -67,18 +70,27 @@ func NewHerdrBackend(opts ...Option) *HerdrBackend {
 	}
 
 	// Keep unit tests strictly isolated: injecting a custom runner disables the
-	// live Unix socket unless an RPC client or socket path was explicitly set;
-	// injecting a custom RPC/socket disables the live CLI runner unless a custom
-	// runner was explicitly set.
-	if !b.hasCustomRunner && !b.hasCustomRPC && !b.hasCustomSocket {
+	// live Unix socket and live herdr-app unless explicitly set; injecting a
+	// custom RPC/socket disables live CLI runners unless explicitly set; injecting
+	// only WithAppRunner disables live hc CLI/socket unless explicitly set.
+	hasAnyHC := b.hasCustomRunner || b.hasCustomRPC || b.hasCustomSocket
+	if !hasAnyHC && !b.hasCustomAppRunner {
 		b.runner = defaultRunner
+		b.appRunner = defaultRunner
 		if sock := ResolveSocketPath(); sock != "" {
 			b.rpcClient = NewUnixRPCClient(sock)
 		}
-	} else if !b.hasCustomRunner && (b.hasCustomRPC || b.hasCustomSocket) {
-		// Leave b.runner nil so mocked RPC tests never invoke a live hc binary.
-	} else if b.hasCustomRunner && !b.hasCustomRPC && !b.hasCustomSocket {
-		b.rpcClient = nil
+	} else {
+		if hasAnyHC {
+			if !b.hasCustomRunner && (b.hasCustomRPC || b.hasCustomSocket) {
+				// Leave b.runner nil so mocked RPC tests never invoke a live hc binary.
+			} else if b.hasCustomRunner && !b.hasCustomRPC && !b.hasCustomSocket {
+				b.rpcClient = nil
+			}
+		}
+		if !b.hasCustomAppRunner {
+			// Leave b.appRunner nil so hc-only mocked tests never invoke a live herdr-app binary.
+		}
 	}
 
 	return b
@@ -138,7 +150,7 @@ func defaultRunner(ctx context.Context, name string, args ...string) (string, er
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(stdout.String())
 		}
-		return stdout.String(), fmt.Errorf("hc command failed (exit %d): %s %v: %s", exitCode, name, args, errMsg)
+		return stdout.String(), fmt.Errorf("%s command failed (exit %d): %s %v: %s", filepath.Base(name), exitCode, name, args, errMsg)
 	}
 	return stdout.String(), nil
 }
@@ -160,6 +172,10 @@ func (b *HerdrBackend) getHcBin() string {
 		}
 	}
 	return "hc"
+}
+
+func (b *HerdrBackend) hasHC() bool {
+	return b.rpcClient != nil || b.runner != nil
 }
 
 func (b *HerdrBackend) runCLI(ctx context.Context, args ...string) (string, error) {
@@ -266,11 +282,15 @@ type hcReadResult struct {
 	Why      *string `json:"why,omitempty"`
 }
 
-// EnsureSession returns a synthetic project session without spawning a dummy shell,
-// since herdr-core manages a flat terminal namespace grouped by labels.
+// EnsureSession resolves or creates a herdr-app Space (1 project = 1 Space)
+// when herdr-app is running, falling back to a synthetic hc:<project> session
+// when headless.
 func (b *HerdrBackend) EnsureSession(ctx context.Context, name string, cwd string) (backend.SessionInfo, error) {
 	if strings.TrimSpace(name) == "" {
 		return backend.SessionInfo{}, fmt.Errorf("herdr ensure session: project name is required")
+	}
+	if b.isAppRunning(ctx) {
+		return b.ensureSpace(ctx, name, cwd)
 	}
 	return backend.SessionInfo{
 		SessionID: sessionPrefix + name,
@@ -419,15 +439,55 @@ func windowLabelForTerminal(t hcTerminal) string {
 }
 
 func (b *HerdrBackend) ListSessions(ctx context.Context) ([]backend.SessionInfo, error) {
+	var (
+		appLs      *appLsOutput
+		appTermIDs map[string]bool
+		spaceIDs   map[string]bool
+		spaceNames map[string]bool
+	)
+	if b.isAppRunning(ctx) {
+		ls, err := b.appList(ctx)
+		if err != nil {
+			return nil, err
+		}
+		appLs = ls
+		appTermIDs, spaceIDs, spaceNames = collectSpaceTerminalIDs(appLs)
+	}
+
+	sessions := make([]backend.SessionInfo, 0)
+	if appLs != nil {
+		for _, sp := range appLs.Spaces {
+			sessions = append(sessions, backend.SessionInfo{
+				SessionID: sp.ID,
+				Name:      sp.Name,
+				Path:      sp.Folder,
+			})
+		}
+	}
+
+	if appLs != nil && !b.hasHC() {
+		return sessions, nil
+	}
+
 	terminals, err := b.listLiveTerminals(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	indexByKey := make(map[string]int)
-	sessions := make([]backend.SessionInfo, 0)
-
 	for _, t := range terminals {
+		if appLs != nil {
+			if appTermIDs[t.Address] {
+				continue
+			}
+			if spID := strings.TrimSpace(t.Labels[labelHerdrSpace]); spID != "" && spaceIDs[spID] {
+				continue
+			}
+			if bp := strings.ToLower(strings.TrimSpace(t.Labels[labelBuddyProject])); bp != "" && spaceNames[bp] {
+				continue
+			}
+		}
+
 		projName := projectNameForTerminal(t)
 		key := strings.ToLower(projName)
 		cwd := effectiveCwd(t)
@@ -458,17 +518,107 @@ func (b *HerdrBackend) ListWindows(ctx context.Context, sessionID string) ([]bac
 		return nil, fmt.Errorf("herdr list windows: sessionID is required")
 	}
 
-	targetProject := strings.TrimPrefix(sessionID, sessionPrefix)
-	terminals, err := b.listLiveTerminals(ctx)
-	if err != nil {
-		return nil, err
+	var (
+		appLs       *appLsOutput
+		subAgentIDs map[string]bool
+	)
+	if b.isAppRunning(ctx) {
+		ls, err := b.appList(ctx)
+		if err != nil {
+			return nil, err
+		}
+		appLs = ls
+		subAgentIDs = collectSubAgentIDs(appLs)
+	}
+
+	var terminals []hcTerminal
+	if appLs == nil || b.hasHC() {
+		var err error
+		terminals, err = b.listLiveTerminals(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	hcByAddr := make(map[string]hcTerminal, len(terminals))
+	for _, t := range terminals {
+		hcByAddr[t.Address] = t
 	}
 
 	windows := make([]backend.WindowInfo, 0)
+	seen := make(map[string]bool)
+
+	addAppSpaceWindows := func(sp appSpace) {
+		for _, tab := range sp.Tabs {
+			for _, at := range tab.Terminals {
+				if at.Terminal == "" || seen[at.Terminal] {
+					continue
+				}
+				seen[at.Terminal] = true
+				var hcPtr *hcTerminal
+				if hcT, ok := hcByAddr[at.Terminal]; ok {
+					hcCopy := hcT
+					hcPtr = &hcCopy
+				}
+				windows = append(windows, backend.WindowInfo{
+					WindowID:  at.Terminal,
+					Label:     windowLabelForAppTerminal(at, tab, hcPtr),
+					SessionID: sessionID,
+					BlockIDs:  []string{at.Terminal},
+				})
+			}
+		}
+	}
+
+	if strings.HasPrefix(sessionID, sessionPrefix) {
+		targetProject := strings.TrimPrefix(sessionID, sessionPrefix)
+		if appLs != nil {
+			for _, sp := range appLs.Spaces {
+				if isLocalAppSpace(sp) && strings.EqualFold(sp.Name, targetProject) {
+					addAppSpaceWindows(sp)
+				}
+			}
+		}
+		for _, t := range terminals {
+			if seen[t.Address] || (subAgentIDs[t.Address] && strings.TrimSpace(t.Labels[labelBuddyTask]) == "") {
+				continue
+			}
+			if !strings.EqualFold(projectNameForTerminal(t), targetProject) {
+				continue
+			}
+			seen[t.Address] = true
+			windows = append(windows, backend.WindowInfo{
+				WindowID:  t.Address,
+				Label:     windowLabelForTerminal(t),
+				SessionID: sessionID,
+				BlockIDs:  []string{t.Address},
+			})
+		}
+		return windows, nil
+	}
+
+	var targetSpace *appSpace
+	if appLs != nil {
+		if sp, ok := findAppSpaceByID(appLs, sessionID); ok {
+			targetSpace = &sp
+			addAppSpaceWindows(sp)
+		}
+	}
+
 	for _, t := range terminals {
-		if !strings.EqualFold(projectNameForTerminal(t), targetProject) {
+		if seen[t.Address] || (subAgentIDs[t.Address] && strings.TrimSpace(t.Labels[labelBuddyTask]) == "") {
 			continue
 		}
+		matchesSpace := strings.TrimSpace(t.Labels[labelHerdrSpace]) == sessionID
+		if !matchesSpace && targetSpace != nil {
+			if bp := strings.TrimSpace(t.Labels[labelBuddyProject]); bp != "" && strings.EqualFold(bp, targetSpace.Name) {
+				matchesSpace = true
+			}
+		}
+		if !matchesSpace {
+			continue
+		}
+		seen[t.Address] = true
 		windows = append(windows, backend.WindowInfo{
 			WindowID:  t.Address,
 			Label:     windowLabelForTerminal(t),
@@ -484,6 +634,30 @@ func (b *HerdrBackend) InspectWindow(ctx context.Context, sessionID, windowID st
 		return backend.WindowInfo{}, fmt.Errorf("herdr inspect window: windowID is required")
 	}
 
+	if !b.hasHC() && b.isAppRunning(ctx) {
+		ls, err := b.appList(ctx)
+		if err != nil {
+			return backend.WindowInfo{}, err
+		}
+		if loc, ok := findTerminalLocation(ls, windowID); ok {
+			resolvedSessionID := sessionID
+			if resolvedSessionID == "" {
+				resolvedSessionID = loc.SpaceID
+			}
+			label := loc.TabName
+			if label == "" || isNumericTabName(label) {
+				label = windowID
+			}
+			return backend.WindowInfo{
+				WindowID:  windowID,
+				Label:     label,
+				SessionID: resolvedSessionID,
+				BlockIDs:  []string{windowID},
+			}, nil
+		}
+		return backend.WindowInfo{}, fmt.Errorf("herdr inspect window: terminal %q not found", windowID)
+	}
+
 	term, err := b.getTerminal(ctx, windowID)
 	if err != nil {
 		return backend.WindowInfo{}, err
@@ -491,7 +665,11 @@ func (b *HerdrBackend) InspectWindow(ctx context.Context, sessionID, windowID st
 
 	resolvedSessionID := sessionID
 	if resolvedSessionID == "" {
-		resolvedSessionID = sessionPrefix + projectNameForTerminal(term)
+		if spID := strings.TrimSpace(term.Labels[labelHerdrSpace]); spID != "" {
+			resolvedSessionID = spID
+		} else {
+			resolvedSessionID = sessionPrefix + projectNameForTerminal(term)
+		}
 	}
 
 	return backend.WindowInfo{
@@ -552,8 +730,17 @@ func sanitizeTerminalName(projectName, taskSlug string) string {
 	return cleaned
 }
 
-func (b *HerdrBackend) CreateTaskWindow(ctx context.Context, sessionID, taskSlug, cwd string, agentCmd []string) (string, string, error) {
-	projectName := strings.TrimPrefix(sessionID, sessionPrefix)
+func projectNameFromCwd(cwd string) string {
+	if clean := strings.TrimSpace(cwd); clean != "" {
+		base := filepath.Base(filepath.Clean(clean))
+		if base != "" && base != "." && base != string(filepath.Separator) {
+			return base
+		}
+	}
+	return "default"
+}
+
+func buildBuddyLabels(projectName, taskSlug string) map[string]string {
 	labels := make(map[string]string, 3)
 	if projectName != "" {
 		labels[labelBuddyProject] = projectName
@@ -564,6 +751,96 @@ func (b *HerdrBackend) CreateTaskWindow(ctx context.Context, sessionID, taskSlug
 	if where := formatWhereLabel(projectName, taskSlug); where != "" {
 		labels[labelWhere] = where
 	}
+	return labels
+}
+
+func (b *HerdrBackend) CreateTaskWindow(ctx context.Context, sessionID, taskSlug, cwd string, agentCmd []string) (string, string, error) {
+	if b.isAppRunning(ctx) {
+		var spaceID, projectName string
+		switch {
+		case strings.HasPrefix(sessionID, sessionPrefix):
+			proj := strings.TrimPrefix(sessionID, sessionPrefix)
+			sess, err := b.ensureSpace(ctx, proj, cwd)
+			if err != nil {
+				return "", "", fmt.Errorf("create task window failed: %w", err)
+			}
+			spaceID = sess.SessionID
+			projectName = sess.Name
+			if projectName == "" {
+				projectName = proj
+			}
+		case strings.TrimSpace(sessionID) != "":
+			ls, err := b.appList(ctx)
+			if err != nil {
+				return "", "", fmt.Errorf("create task window failed: %w", err)
+			}
+			if sp, ok := findAppSpaceByID(ls, sessionID); ok {
+				spaceID = sp.ID
+				projectName = sp.Name
+			} else if strings.HasPrefix(sessionID, "sp") {
+				spaceID = sessionID
+				projectName = projectNameFromCwd(cwd)
+			} else {
+				sess, err := b.ensureSpace(ctx, sessionID, cwd)
+				if err != nil {
+					return "", "", fmt.Errorf("create task window failed: %w", err)
+				}
+				spaceID = sess.SessionID
+				projectName = sess.Name
+			}
+		default:
+			proj := projectNameFromCwd(cwd)
+			sess, err := b.ensureSpace(ctx, proj, cwd)
+			if err != nil {
+				return "", "", fmt.Errorf("create task window failed: %w", err)
+			}
+			spaceID = sess.SessionID
+			projectName = sess.Name
+		}
+
+		args := []string{"--space", spaceID}
+		if taskSlug != "" {
+			args = append(args, "--name", taskSlug)
+		}
+		if cwd != "" {
+			args = append(args, "--folder", cwd)
+		}
+		if len(agentCmd) > 0 {
+			argvJSON, err := json.Marshal(agentCmd)
+			if err != nil {
+				return "", "", fmt.Errorf("create task window failed: marshal argv: %w", err)
+			}
+			args = append(args, "--argv", string(argvJSON))
+		}
+		args = append(args, "--focus", "false")
+
+		res, err := b.appDo(ctx, "tab.new", args...)
+		if err != nil {
+			return "", "", fmt.Errorf("create task window failed: %w", err)
+		}
+
+		termID := strings.TrimSpace(res.Terminal)
+		if termID == "" && res.Tab != "" {
+			if lsAfter, lsErr := b.appList(ctx); lsErr == nil {
+				if foundID, ok := findFirstTerminalInTab(lsAfter, res.Tab); ok {
+					termID = foundID
+				}
+			}
+		}
+		if termID == "" {
+			return "", "", fmt.Errorf("create task window failed: herdr-app tab.new returned empty terminal id")
+		}
+
+		if labels := buildBuddyLabels(projectName, taskSlug); len(labels) > 0 && b.hasHC() {
+			if err := b.labelTerminal(ctx, termID, labels); err != nil {
+				return "", "", fmt.Errorf("create task window failed: label terminal %s: %w", termID, err)
+			}
+		}
+		return termID, termID, nil
+	}
+
+	projectName := strings.TrimPrefix(sessionID, sessionPrefix)
+	labels := buildBuddyLabels(projectName, taskSlug)
 
 	termName := sanitizeTerminalName(projectName, taskSlug)
 	res, err := b.runTerminal(ctx, termName, cwd, labels, agentCmd)
@@ -578,6 +855,41 @@ func (b *HerdrBackend) CreateTaskWindow(ctx context.Context, sessionID, taskSlug
 		return "", "", fmt.Errorf("create task window failed: hc run returned empty terminal address")
 	}
 	return res.Address, res.Address, nil
+}
+
+func (b *HerdrBackend) labelTerminal(ctx context.Context, target string, labels map[string]string) error {
+	if len(labels) == 0 {
+		return nil
+	}
+	if b.rpcClient != nil {
+		params := map[string]any{
+			"terminal": target,
+			"labels":   labels,
+		}
+		err := b.rpcClient.Call(ctx, "terminal.label", params, nil)
+		if err == nil {
+			return nil
+		}
+		if !b.canFallbackToCLI(ctx, err) {
+			return err
+		}
+	}
+
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	args := make([]string, 0, len(keys)+3)
+	args = append(args, "label", target)
+	for _, k := range keys {
+		args = append(args, k+"="+labels[k])
+	}
+	args = append(args, "--json")
+
+	_, err := b.runCLI(ctx, args...)
+	return err
 }
 
 func (b *HerdrBackend) runTerminal(ctx context.Context, termName, cwd string, labels map[string]string, agentCmd []string) (hcTerminal, error) {
@@ -657,7 +969,34 @@ func (b *HerdrBackend) Close(ctx context.Context, sessionID, windowID string) er
 	if strings.TrimSpace(windowID) == "" {
 		return fmt.Errorf("herdr close: windowID is required")
 	}
-	if err := b.killTerminal(ctx, windowID); err != nil {
+
+	if b.isAppRunning(ctx) {
+		if ls, err := b.appList(ctx); err == nil {
+			if loc, ok := findTerminalLocation(ls, windowID); ok && loc.PaneID != "" {
+				if _, closeErr := b.appDo(ctx, "pane.close", "--pane", loc.PaneID); closeErr == nil {
+					if !b.hasHC() {
+						return nil
+					}
+					rmErr := b.rmTerminal(ctx, windowID)
+					if rmErr == nil || isNotFoundError(rmErr) {
+						return nil
+					}
+					if isLiveError(rmErr) {
+						if killErr := b.killTerminal(ctx, windowID); killErr != nil && !isNotFoundError(killErr) && !isFinishedError(killErr) {
+							return killErr
+						}
+						if retryErr := b.rmTerminal(ctx, windowID); retryErr != nil && !isNotFoundError(retryErr) {
+							return retryErr
+						}
+						return nil
+					}
+					return rmErr
+				}
+			}
+		}
+	}
+
+	if err := b.killTerminal(ctx, windowID); err != nil && !isFinishedError(err) {
 		return err
 	}
 	if err := b.rmTerminal(ctx, windowID); err != nil && !isNotFoundError(err) {
@@ -702,14 +1041,82 @@ func (b *HerdrBackend) rmTerminal(ctx context.Context, target string) error {
 	return err
 }
 
-// Focus is a no-op because herdr-core is a headless terminal server without GUI window focus.
+// Focus focuses the terminal's pane or sub-agent in herdr-app when running,
+// and acts as a headless no-op when herdr-app is not running.
 func (b *HerdrBackend) Focus(ctx context.Context, sessionID, windowID string) error {
-	return nil
+	if !b.isAppRunning(ctx) {
+		return nil
+	}
+	if strings.TrimSpace(windowID) == "" {
+		return fmt.Errorf("herdr focus: windowID is required")
+	}
+
+	ls, err := b.appList(ctx)
+	if err != nil {
+		return err
+	}
+	loc, ok := findTerminalLocation(ls, windowID)
+	if !ok {
+		return nil
+	}
+	if loc.IsSubAgent {
+		_, err = b.appDo(ctx, "agent.focus", "--terminal", windowID)
+		return err
+	}
+	_, err = b.appDo(ctx, "pane.focus", "--terminal", windowID)
+	return err
 }
 
-// OpenDevSplit is unsupported because herdr-core has no native pane-splitting layout primitive.
+// OpenDevSplit splits the pane showing blockID to the right in herdr-app, returning
+// the new terminal ID. Returns errors.ErrUnsupported when herdr-app is not running
+// or when blockID has no pane.
 func (b *HerdrBackend) OpenDevSplit(ctx context.Context, sessionID, blockID, cwd, cmd string) (string, error) {
-	return "", fmt.Errorf("%w: herdr backend does not support open dev split", errors.ErrUnsupported)
+	if !b.isAppRunning(ctx) {
+		return "", fmt.Errorf("%w: herdr-app is not running", errors.ErrUnsupported)
+	}
+	if strings.TrimSpace(blockID) == "" {
+		return "", fmt.Errorf("%w: blockID is required", errors.ErrUnsupported)
+	}
+
+	ls, err := b.appList(ctx)
+	if err != nil {
+		return "", err
+	}
+	loc, ok := findTerminalLocation(ls, blockID)
+	if !ok || loc.PaneID == "" {
+		return "", fmt.Errorf("%w: terminal %q has no herdr-app pane", errors.ErrUnsupported, blockID)
+	}
+
+	args := []string{"--direction", "right", "--pane", loc.PaneID}
+	if trimmedCmd := strings.TrimSpace(cmd); trimmedCmd != "" {
+		shellCmd := trimmedCmd
+		if trimmedCwd := strings.TrimSpace(cwd); trimmedCwd != "" {
+			shellCmd = "cd " + shellSingleQuote(trimmedCwd) + " && " + trimmedCmd
+		}
+		argvJSON, err := json.Marshal([]string{"/bin/sh", "-lc", shellCmd})
+		if err != nil {
+			return "", fmt.Errorf("open dev split: marshal argv: %w", err)
+		}
+		args = append(args, "--argv", string(argvJSON))
+	}
+
+	res, err := b.appDo(ctx, "pane.split", args...)
+	if err != nil {
+		return "", fmt.Errorf("open dev split failed: %w", err)
+	}
+
+	termID := strings.TrimSpace(res.Terminal)
+	if termID == "" && res.Pane != "" {
+		if lsAfter, lsErr := b.appList(ctx); lsErr == nil {
+			if foundID, found := findTerminalByPane(lsAfter, res.Pane); found {
+				termID = foundID
+			}
+		}
+	}
+	if termID == "" {
+		return "", fmt.Errorf("open dev split failed: herdr-app pane.split returned empty terminal id")
+	}
+	return termID, nil
 }
 
 func (b *HerdrBackend) Capture(ctx context.Context, sessionID, blockID string, lines int) (string, error) {

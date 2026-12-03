@@ -438,7 +438,11 @@ func TestWatchCmd_HerdrUsesSyncHerdrFn(t *testing.T) {
 
 func TestRegistry_RegistersHerdrBackend(t *testing.T) {
 	clearAllHostSignals(t)
-	t.Setenv("BUDDY_DIR", t.TempDir())
+	tmpDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", tmpDir)
+	t.Setenv("BUDDY_HERDR_APP_BIN", filepath.Join(tmpDir, "missing-herdr-app"))
+	t.Setenv("BUDDY_HC_BIN", filepath.Join(tmpDir, "missing-hc"))
+	t.Setenv("HC_SOCKET", filepath.Join(tmpDir, "missing.sock"))
 
 	origReg := defaultRegistry
 	defaultRegistry = nil
