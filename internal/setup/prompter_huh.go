@@ -321,8 +321,8 @@ func (p *HuhPrompter) Confirm(ctx context.Context, req ConfirmReq) (bool, error)
 }
 
 func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) error {
-	showRex := func() bool {
-		return (st.ShowAgents || st.ShowEngines) && st.HasSelectedEngine("rex")
+	showTerminal := func() bool {
+		return (st.ShowAgents || st.ShowEngines) && (st.HasSelectedEngine("rex") || st.HasSelectedEngine("herdr"))
 	}
 	showOpenCode := func() bool {
 		return st.ShowEngines && st.HasSelectedEngine("opencode")
@@ -331,12 +331,12 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 		return st.ShowEngines && st.HasSelectedEngine("t3")
 	}
 
-	hasVisibleGroup := st.ShowEngines || showRex() || st.ShowAdvanced || (st.ShowSkills && !st.ShowAdvanced)
+	hasVisibleGroup := st.ShowEngines || showTerminal() || st.ShowAdvanced || (st.ShowSkills && !st.ShowAdvanced)
 	if !hasVisibleGroup {
 		return nil
 	}
 
-	// Step 2: Platforms / Engines multi-select (ONLY rex, opencode, t3)
+	// Step 2: Platforms / Engines multi-select (rex, herdr, opencode, t3)
 	platformOpts := buildPlatformOptions(st.Probe, st.SelectedEngines)
 	groupPlatforms := huh.NewGroup(
 		huh.NewMultiSelect[string]().
@@ -353,19 +353,19 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 			}),
 	).WithHideFunc(func() bool { return !st.ShowEngines })
 
-	// Step 3a: Rex config (ONLY if rex was selected in Step 2)
-	groupRex := huh.NewGroup(
+	// Step 3a: Terminal config (ONLY if rex or herdr was selected in Step 2)
+	groupTerminal := huh.NewGroup(
 		huh.NewSelect[string]().
-			Title("Step 3/5 · Rex orchestrator agent").
+			Title("Step 3/5 · Terminal orchestrator agent").
 			Description("Runs the Buddy Control Tower when you invoke `buddy`.").
 			Options(buildHarnessOptions(st.Probe, st.OrchestratorAgent)...).
 			Value(&st.OrchestratorAgent),
 		huh.NewSelect[string]().
-			Title("Step 3/5 · Rex worker agent").
-			Description("Default agent for new Rex task tabs (`buddy-ctl dispatch`).").
+			Title("Step 3/5 · Terminal worker agent").
+			Description("Default agent for new Rex/Herdr task tabs (`buddy-ctl dispatch`).").
 			Options(buildHarnessOptions(st.Probe, st.WorkerAgent)...).
 			Value(&st.WorkerAgent),
-	).WithHideFunc(func() bool { return !showRex() })
+	).WithHideFunc(func() bool { return !showTerminal() })
 
 	groupCustomOrch := huh.NewGroup(
 		huh.NewInput().
@@ -374,7 +374,7 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 			Value(&st.OrchestratorCustom).
 			Validate(validateNonEmptyToken),
 	).WithHideFunc(func() bool {
-		return !showRex() || st.OrchestratorAgent != CustomSentinel
+		return !showTerminal() || st.OrchestratorAgent != CustomSentinel
 	})
 
 	groupCustomWorker := huh.NewGroup(
@@ -384,7 +384,7 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 			Value(&st.WorkerCustom).
 			Validate(validateNonEmptyToken),
 	).WithHideFunc(func() bool {
-		return !showRex() || st.WorkerAgent != CustomSentinel
+		return !showTerminal() || st.WorkerAgent != CustomSentinel
 	})
 
 	// Step 3b: OpenCode config (ONLY if opencode was selected in Step 2)
@@ -455,7 +455,7 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 
 	return p.runForm(ctx,
 		groupPlatforms,
-		groupRex,
+		groupTerminal,
 		groupCustomOrch,
 		groupCustomWorker,
 		groupOpenCode,
@@ -488,11 +488,13 @@ func buildPlatformOptions(probe *ProbeResult, selected []string) []huh.Option[st
 	}
 
 	hasRex := probe != nil && probe.HasRex
+	hasHerdr := probe != nil && probe.HasHerdr
 	hasOC := probe != nil && probe.HasOpenCode
 	hasT3 := probe != nil && probe.HasT3
 
 	opts := []huh.Option[string]{
 		huh.NewOption("rex       "+mark(hasRex, "installed"), "rex").Selected(selSet["rex"]),
+		huh.NewOption("herdr     "+mark(hasHerdr, "installed"), "herdr").Selected(selSet["herdr"]),
 		huh.NewOption("opencode  "+mark(hasOC, ocNote), "opencode").Selected(selSet["opencode"]),
 		huh.NewOption("t3        "+mark(hasT3, "installed"), "t3").Selected(selSet["t3"]),
 	}

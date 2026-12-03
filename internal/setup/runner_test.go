@@ -164,14 +164,21 @@ func TestDeriveDefaultEngine_PrefersHostThenFirstInstalled(t *testing.T) {
 }
 
 func TestBuildPlatformOptions_ExcludesWezTerm(t *testing.T) {
-	opts := buildPlatformOptions(&ProbeResult{HasRex: true, HasWezTerm: true, HasOpenCode: true}, []string{"rex"})
-	if len(opts) != 3 {
-		t.Fatalf("expected 3 platform options (rex, opencode, t3), got %d", len(opts))
+	opts := buildPlatformOptions(&ProbeResult{HasRex: true, HasHerdr: true, HasWezTerm: true, HasOpenCode: true}, []string{"rex", "herdr"})
+	if len(opts) != 4 {
+		t.Fatalf("expected 4 platform options (rex, herdr, opencode, t3), got %d", len(opts))
 	}
+	hasHerdr := false
 	for _, o := range opts {
 		if o.Value == "wezterm" {
 			t.Fatalf("wezterm must not appear in Step 2 platform options")
 		}
+		if o.Value == "herdr" {
+			hasHerdr = true
+		}
+	}
+	if !hasHerdr {
+		t.Fatalf("expected herdr in Step 2 platform options")
 	}
 }
 
@@ -297,4 +304,161 @@ func TestRun_NonInteractiveEnvAndUpgradePreservesChoices(t *testing.T) {
 	if upRes.DefaultEngine != "opencode" || upRes.WorkerAgent != "pi" {
 		t.Fatalf("upgrade altered user choices: %+v", upRes)
 	}
+}
+
+func TestProbeAndDeriveDefaultEngine_Herdr(t *testing.T) {
+	tmpHome := t.TempDir()
+	buddyDir := filepath.Join(tmpHome, ".buddy")
+
+	probe := Probe(context.Background(), ProbeOptions{
+		HomeDir:  tmpHome,
+		BuddyDir: buddyDir,
+		Getenv: func(k string) string {
+			if k == "HC_TERMINAL_ID" {
+				return "t7"
+			}
+			return ""
+		},
+		LookPath: func(name string) (string, error) {
+			if name == "hc" {
+				return "/Users/sunday/.local/bin/hc", nil
+			}
+			return "", os.ErrNotExist
+		},
+	})
+	if !probe.HasHerdr || probe.HerdrPath != "/Users/sunday/.local/bin/hc" {
+		t.Fatalf("expected HasHerdr=true with hc path, got HasHerdr=%v Path=%q", probe.HasHerdr, probe.HerdrPath)
+	}
+	if probe.DetectedHost != "herdr" {
+		t.Fatalf("DetectedHost = %q, want herdr", probe.DetectedHost)
+	}
+	if got := probe.RecommendedEngine(""); got != "herdr" {
+		t.Fatalf("RecommendedEngine = %q, want herdr", got)
+	}
+
+	// Host unknown with only hc installed -> RecommendedEngine returns herdr.
+	probeOnlyHC := &ProbeResult{HasHerdr: true, DetectedHost: "unknown"}
+	if got := probeOnlyHC.RecommendedEngine(""); got != "herdr" {
+		t.Fatalf("RecommendedEngine(only hc) = %q, want herdr", got)
+	}
+
+	st := &ConfigFormState{
+		Probe: &ProbeResult{
+			DetectedHost: "unknown",
+			HasHerdr:     true,
+		},
+		SelectedEngines: []string{"t3", "herdr"},
+	}
+	if got := st.DeriveDefaultEngine(); got != "herdr" {
+		t.Fatalf("DeriveDefaultEngine(herdr installed) = %q, want herdr", got)
+	}
+
+	stHost := &ConfigFormState{
+		Probe: &ProbeResult{
+			DetectedHost: "herdr",
+			HasRex:       true,
+			HasHerdr:     true,
+		},
+		SelectedEngines: []string{"rex", "herdr"},
+	}
+	if got := stHost.DeriveDefaultEngine(); got != "herdr" {
+		t.Fatalf("DeriveDefaultEngine(herdr host selected) = %q, want herdr", got)
+	}
+}
+
+func TestRun_HerdrInteractiveAndNonInteractive(t *testing.T) {
+	t.Run("interactive herdr-only selection persists agents and state", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		buddyDir := filepath.Join(tmpHome, ".buddy")
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("BUDDY_DIR", buddyDir)
+
+		rootA := filepath.Join(tmpHome, "Projects")
+		_ = os.MkdirAll(filepath.Join(rootA, "demo"), 0755)
+
+		mock := &MockPrompter{
+			Interactive:   true,
+			DirPickerResp: []DirPickerResp{{Selected: []string{rootA}}},
+			ConfigFormFn: func(st *ConfigFormState) error {
+				st.SelectedEngines = []string{"herdr"}
+				st.OrchestratorAgent = "claude"
+				st.WorkerAgent = "pi"
+				return nil
+			},
+		}
+
+		res, err := Run(context.Background(), Options{
+			Version:  "v0.4.3",
+			HomeDir:  tmpHome,
+			BuddyDir: buddyDir,
+			Getenv:   func(string) string { return "" },
+			LookPath: func(name string) (string, error) {
+				if name == "hc" || name == "buddy-ctl" || name == "buddy" {
+					return "/usr/local/bin/" + name, nil
+				}
+				return "", os.ErrNotExist
+			},
+			Out:      &bytes.Buffer{},
+			Prompter: mock,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.DefaultEngine != "herdr" {
+			t.Fatalf("DefaultEngine = %q, want herdr", res.DefaultEngine)
+		}
+		if res.OrchestratorAgent != "claude" || res.WorkerAgent != "pi" {
+			t.Fatalf("agents = %q/%q, want claude/pi", res.OrchestratorAgent, res.WorkerAgent)
+		}
+		cfg, err := config.LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig failed: %v", err)
+		}
+		if cfg.GetEffectiveOrchestratorAgent("herdr") != "claude" || cfg.GetEffectiveWorkerAgent("herdr") != "pi" {
+			t.Fatalf("saved herdr agents = %q/%q, want claude/pi",
+				cfg.GetEffectiveOrchestratorAgent("herdr"), cfg.GetEffectiveWorkerAgent("herdr"))
+		}
+		if _, err := os.Stat(filepath.Join(buddyDir, "state", "herdr.json")); err != nil {
+			t.Fatalf("expected state/herdr.json to exist: %v", err)
+		}
+	})
+
+	t.Run("non-interactive auto-detects herdr host and hc binary", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		buddyDir := filepath.Join(tmpHome, ".buddy")
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("BUDDY_DIR", buddyDir)
+
+		envMap := map[string]string{
+			"BUDDY_PROJECTS_ROOTS": filepath.Join(tmpHome, "Projects"),
+			"HC_TERMINAL_ID":       "t4",
+			"BUDDY_WORKER_AGENT":   "codex",
+		}
+		res, err := Run(context.Background(), Options{
+			Version:        "v0.4.3",
+			NonInteractive: true,
+			HomeDir:        tmpHome,
+			BuddyDir:       buddyDir,
+			Getenv:         func(k string) string { return envMap[k] },
+			LookPath: func(name string) (string, error) {
+				if name == "hc" {
+					return "/usr/local/bin/hc", nil
+				}
+				return "", os.ErrNotExist
+			},
+			Out: &bytes.Buffer{},
+		})
+		if err != nil {
+			t.Fatalf("non-interactive Run failed: %v", err)
+		}
+		if res.DefaultEngine != "herdr" {
+			t.Fatalf("DefaultEngine = %q, want herdr", res.DefaultEngine)
+		}
+		if res.WorkerAgent != "codex" {
+			t.Fatalf("WorkerAgent = %q, want codex", res.WorkerAgent)
+		}
+		if _, err := os.Stat(filepath.Join(buddyDir, "state", "herdr.json")); err != nil {
+			t.Fatalf("expected state/herdr.json to exist: %v", err)
+		}
+	})
 }

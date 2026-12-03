@@ -21,7 +21,7 @@ type AgentConfig struct {
 }
 
 // EngineConfig holds engine-specific settings.
-// Terminal engines (rex, wezterm) use SessionName, CaptureLines, OrchestratorAgent, and WorkerAgent.
+// Terminal engines (rex, herdr, wezterm) use SessionName, CaptureLines, OrchestratorAgent, and WorkerAgent.
 // API/thread engines (t3, opencode) use Provider, Model, and server/desktop fields.
 type EngineConfig struct {
 	SessionName       string `json:"session_name,omitempty"`
@@ -72,6 +72,12 @@ func DefaultConfig() *Config {
 		},
 		Engines: map[string]EngineConfig{
 			"rex": {
+				SessionName:       "Buddy",
+				CaptureLines:      120,
+				OrchestratorAgent: "agy",
+				WorkerAgent:       "agy",
+			},
+			"herdr": {
 				SessionName:       "Buddy",
 				CaptureLines:      120,
 				OrchestratorAgent: "agy",
@@ -245,6 +251,9 @@ func (c *Config) GetEffectiveWorkerAgent(engineName string) string {
 	if IsNonTerminalEngine(engineName) {
 		return ""
 	}
+	if c == nil {
+		return "agy"
+	}
 	if ec, ok := c.Engines[engineName]; ok && ec.WorkerAgent != "" {
 		return ec.WorkerAgent
 	}
@@ -261,6 +270,9 @@ func (c *Config) GetEffectiveWorkerAgent(engineName string) string {
 func (c *Config) GetEffectiveOrchestratorAgent(engineName string) string {
 	if IsNonTerminalEngine(engineName) {
 		return ""
+	}
+	if c == nil {
+		return "agy"
 	}
 	if ec, ok := c.Engines[engineName]; ok && ec.OrchestratorAgent != "" {
 		return ec.OrchestratorAgent
@@ -313,26 +325,30 @@ func (c *Config) GetT3ProviderModel() (string, string) {
 
 // GetSessionName returns the Buddy session name for a terminal engine.
 func (c *Config) GetSessionName(engineName string) string {
-	if ec, ok := c.Engines[engineName]; ok && ec.SessionName != "" {
-		return ec.SessionName
+	if c != nil {
+		if ec, ok := c.Engines[engineName]; ok && ec.SessionName != "" {
+			return ec.SessionName
+		}
 	}
 	return "Buddy"
 }
 
 // GetCaptureLines returns the capture line count for a terminal engine.
 func (c *Config) GetCaptureLines(engineName string) int {
-	if ec, ok := c.Engines[engineName]; ok && ec.CaptureLines > 0 {
-		return ec.CaptureLines
+	if c != nil {
+		if ec, ok := c.Engines[engineName]; ok && ec.CaptureLines > 0 {
+			return ec.CaptureLines
+		}
 	}
 	return 120
 }
 
-// SetTerminalAgents updates orchestrator_agent and/or worker_agent across terminal engines (rex, wezterm).
+// SetTerminalAgents updates orchestrator_agent and/or worker_agent across terminal engines (rex, herdr, wezterm).
 func (c *Config) SetTerminalAgents(orchestratorAgent, workerAgent string) {
 	if c.Engines == nil {
 		c.Engines = make(map[string]EngineConfig)
 	}
-	for _, name := range []string{"rex", "wezterm"} {
+	for _, name := range []string{"rex", "herdr", "wezterm"} {
 		ec := c.Engines[name]
 		if ec.SessionName == "" {
 			ec.SessionName = "Buddy"

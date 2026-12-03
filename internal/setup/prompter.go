@@ -85,13 +85,13 @@ type ConfigFormState struct {
 	// Environment probe context (read-only during form)
 	Probe *ProbeResult
 
-	// Step 2: Selected platforms (subset of rex, opencode, t3)
+	// Step 2: Selected platforms (subset of rex, herdr, opencode, t3)
 	SelectedEngines []string
 
 	// Step 3: Per-engine config (only shown for engines selected in Step 2)
-	OrchestratorAgent  string // harness name or CustomSentinel (rex)
+	OrchestratorAgent  string // harness name or CustomSentinel (rex/herdr)
 	OrchestratorCustom string
-	WorkerAgent        string // harness name or CustomSentinel (rex)
+	WorkerAgent        string // harness name or CustomSentinel (rex/herdr)
 	WorkerCustom       string
 	OpenCodeModel      string // optional "<provider>/<model>" (opencode)
 	T3ModelSpec        string // optional "<provider>/<model>" (t3)
@@ -129,6 +129,10 @@ func (s *ConfigFormState) DeriveDefaultEngine() string {
 			case "rex":
 				if s.Probe.HasRex {
 					return "rex"
+				}
+			case "herdr":
+				if s.Probe.HasHerdr {
+					return "herdr"
 				}
 			case "opencode":
 				if s.Probe.HasOpenCode {

@@ -79,6 +79,11 @@ func GetStateDir() string {
 	return filepath.Join(GetBuddyDir(), "state")
 }
 
+// KnownEngines returns the built-in Buddy engine names in canonical order.
+func KnownEngines() []string {
+	return []string{"rex", "herdr", "t3", "opencode"}
+}
+
 // NormalizeEngine normalizes an engine name, defaulting empty to "rex".
 func NormalizeEngine(engine string) string {
 	e := strings.ToLower(strings.TrimSpace(engine))
