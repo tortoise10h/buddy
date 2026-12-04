@@ -5,7 +5,7 @@ import (
 	"sync"
 )
 
-// Registry manages available engines (rex, t3, wezterm) and resolves them dynamically.
+// Registry manages available engines (rex, herdr, t3, opencode, wezterm) and resolves them dynamically.
 type Registry struct {
 	mu          sync.RWMutex
 	engines     map[string]Engine

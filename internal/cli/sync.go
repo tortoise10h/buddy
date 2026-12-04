@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/tortoise10h/buddy/internal/backend"
 	"github.com/tortoise10h/buddy/internal/backend/opencode"
-	"github.com/tortoise10h/buddy/internal/backend/rex"
 	"github.com/tortoise10h/buddy/internal/backend/t3"
 	"github.com/tortoise10h/buddy/internal/engine"
 	"github.com/tortoise10h/buddy/internal/state"
@@ -24,11 +24,6 @@ const openCodeUntrackedMaxPerProject = 10
 
 // nowFn is injectable for deterministic time-window tests.
 var nowFn = time.Now
-
-// defaultRexBackend returns the injectable Rex backend used by status --sync and TTL auto-sync.
-var defaultRexBackend = func() backend.TerminalBackend {
-	return rex.NewRexBackend()
-}
 
 // syncT3Fn is injectable for testing to reconcile state with live T3 threads.
 var syncT3Fn = func(ctx context.Context) error {
@@ -166,7 +161,12 @@ func probeLiveBlockStatus(ctx context.Context, tb backend.TerminalBackend, sessi
 
 // reconcileRexIfStale runs a bounded deep reconcile when the Rex state cache is older than ttl.
 func reconcileRexIfStale(ctx context.Context, ttl time.Duration) {
-	st, err := state.LoadStateForEngine("rex")
+	reconcileTerminalIfStale(ctx, "rex", ttl)
+}
+
+// reconcileTerminalIfStale runs a bounded deep reconcile when the state cache for a terminal engine is older than ttl.
+func reconcileTerminalIfStale(ctx context.Context, engineName string, ttl time.Duration) {
+	st, err := state.LoadStateForEngine(engineName)
 	if err != nil {
 		return
 	}
@@ -175,17 +175,31 @@ func reconcileRexIfStale(ctx context.Context, ttl time.Duration) {
 	}
 	syncCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	_ = syncRexFn(syncCtx)
+	syncEngine(syncCtx, engineName)
 }
 
-// reconcileRexWithBackend reconciles cached Rex project sessions and task windows
-// against live Rex sessions/windows. It marks vanished sessions/windows as missing,
-// recovers tasks previously marked missing when their Rex window is alive, deep-probes
-// live task blocks to refresh status/summary, and discovers untracked windows.
+// reconcileRexWithBackend reconciles cached Rex project sessions and task windows against live Rex.
 func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) error {
+	return reconcileTerminalBackend(ctx, "rex", tb)
+}
+
+// reconcileTerminalBackend reconciles cached project sessions and task windows for a terminal engine
+// ("rex", "herdr") against live sessions/windows. It marks vanished sessions/windows as missing,
+// recovers tasks previously marked missing when their window is alive, deep-probes live task blocks
+// to refresh status/summary, and discovers untracked windows.
+func reconcileTerminalBackend(ctx context.Context, engineName string, tb backend.TerminalBackend) error {
 	if tb == nil || !tb.IsAvailable(ctx) {
 		return nil
 	}
+	if engineName == "" {
+		engineName = tb.Name()
+	}
+	engineName = state.NormalizeEngine(engineName)
+	dispName := engineDisplayName(engineName)
+	sessionMissingMsg := fmt.Sprintf("%s session not found", dispName)
+	windowClosedMsg := fmt.Sprintf("Window closed in %s", dispName)
+	reconnectedMsg := fmt.Sprintf("Reconnected to live %s window", dispName)
+	untrackedMsg := fmt.Sprintf("Untracked window in %s", dispName)
 
 	liveSessions, err := tb.ListSessions(ctx)
 	if err != nil {
@@ -206,9 +220,9 @@ func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) er
 	}
 
 	windowsBySession := make(map[string][]backend.WindowInfo)
-	cleanedRexWindows, _ := state.CleanedWindowIDs("rex")
+	cleanedWindows, _ := state.CleanedWindowIDs(engineName)
 
-	return state.MutateStateForEngine("rex", func(s *state.State) error {
+	return state.MutateStateForEngine(engineName, func(s *state.State) error {
 		now := state.NowISO()
 		s.LastSyncedAt = now
 
@@ -226,14 +240,14 @@ func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) er
 
 			if !found {
 				for tSlug, tData := range pData.Tasks {
-					if tData.GetEngine() != "rex" {
+					if tData.GetEngine() != engineName {
 						continue
 					}
 					if tData.Status == "closed" || tData.Status == "done" {
 						continue
 					}
 					tData.Status = "missing"
-					tData.LastSummary = "Rex session not found"
+					tData.LastSummary = sessionMissingMsg
 					tData.LastVerifiedAt = now
 					pData.Tasks[tSlug] = tData
 				}
@@ -269,7 +283,7 @@ func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) er
 			matchedWindowIDs := make(map[string]bool, len(windows))
 
 			for tSlug, tData := range pData.Tasks {
-				if tData.GetEngine() != "rex" {
+				if tData.GetEngine() != engineName {
 					continue
 				}
 
@@ -284,7 +298,7 @@ func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) er
 				if !winFound {
 					if tData.Status != "closed" && tData.Status != "done" {
 						tData.Status = "missing"
-						tData.LastSummary = "Window closed in Rex"
+						tData.LastSummary = windowClosedMsg
 						tData.LastVerifiedAt = now
 						pData.Tasks[tSlug] = tData
 					}
@@ -301,8 +315,8 @@ func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) er
 				}
 				if tData.Status == "missing" {
 					tData.Status = "running"
-					if tData.LastSummary == "Rex session not found" || tData.LastSummary == "Window closed in Rex" {
-						tData.LastSummary = "Reconnected to live Rex window"
+					if tData.LastSummary == sessionMissingMsg || tData.LastSummary == windowClosedMsg {
+						tData.LastSummary = reconnectedMsg
 					}
 				}
 
@@ -323,13 +337,13 @@ func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) er
 				pData.Tasks[tSlug] = tData
 			}
 
-			// Discover untracked windows in this project's Rex session
+			// Discover untracked windows in this project's session
 			var untracked []state.UntrackedWindow
 			for _, w := range windows {
 				if matchedWindowIDs[w.WindowID] {
 					continue
 				}
-				if _, wasCleaned := cleanedRexWindows[w.WindowID]; wasCleaned {
+				if _, wasCleaned := cleanedWindows[w.WindowID]; wasCleaned {
 					continue
 				}
 				blockID := ""
@@ -345,7 +359,7 @@ func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) er
 					detectedStatus = "running"
 				}
 				if summary == "" {
-					summary = "Untracked window in Rex"
+					summary = untrackedMsg
 				}
 				untracked = append(untracked, state.UntrackedWindow{
 					WindowID:       w.WindowID,
@@ -366,8 +380,8 @@ func reconcileRexWithBackend(ctx context.Context, tb backend.TerminalBackend) er
 // reconcileActiveIfStale runs bounded TTL-gated state reconciliation for the active engine.
 func reconcileActiveIfStale(ctx context.Context, engineName string, ttl time.Duration) {
 	switch engineName {
-	case "rex":
-		reconcileRexIfStale(ctx, ttl)
+	case "rex", "herdr":
+		reconcileTerminalIfStale(ctx, engineName, ttl)
 	case "t3":
 		reconcileT3IfStale(ctx, ttl)
 	case "opencode":
@@ -378,8 +392,8 @@ func reconcileActiveIfStale(ctx context.Context, engineName string, ttl time.Dur
 // reconcileActiveNow runs an immediate live state reconciliation for the given engine.
 func reconcileActiveNow(ctx context.Context, engineName string) {
 	switch engineName {
-	case "rex":
-		_ = reconcileRexWithBackend(ctx, defaultRexBackend())
+	case "rex", "herdr":
+		_ = reconcileTerminalBackend(ctx, engineName, terminalBackendForEngine(engineName))
 	case "t3":
 		_ = syncT3Fn(ctx)
 	case "opencode":

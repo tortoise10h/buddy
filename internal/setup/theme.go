@@ -48,8 +48,8 @@ func FormatProbeBanner(version string, probe *ProbeResult) string {
 		}
 		return "✖"
 	}
-	fmt.Fprintf(&b, "Detected platforms: rex %s   opencode %s   t3 %s\n",
-		mark(probe.HasRex), mark(probe.HasOpenCode), mark(probe.HasT3))
+	fmt.Fprintf(&b, "Detected platforms: rex %s   herdr %s   opencode %s   t3 %s\n",
+		mark(probe.HasRex), mark(probe.HasHerdr), mark(probe.HasOpenCode), mark(probe.HasT3))
 
 	if len(probe.InstalledHarnesses) > 0 {
 		var parts []string

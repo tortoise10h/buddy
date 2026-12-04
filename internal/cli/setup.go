@@ -133,7 +133,7 @@ Runs an interactive TUI wizard when attached to a terminal, or non-interactively
 
 	cmd.Flags().StringArrayVar(&projectsRoots, "projects-root", nil, "Project root directory (repeatable)")
 	cmd.Flags().BoolVar(&replaceRoots, "replace-roots", false, "Replace existing projects_roots instead of merging")
-	cmd.Flags().StringVar(&defaultEngine, "default-engine", "", "Default fallback execution engine (rex, wezterm, t3, opencode)")
+	cmd.Flags().StringVar(&defaultEngine, "default-engine", "", "Default fallback execution engine (rex, herdr, t3, opencode)")
 	cmd.Flags().StringVar(&orchestratorAgent, "orchestrator-agent", "", "Default terminal orchestrator harness (e.g. agy, opencode)")
 	cmd.Flags().StringVar(&workerAgent, "worker-agent", "", "Default terminal worker harness (e.g. agy, pi)")
 	cmd.Flags().StringVar(&t3Provider, "t3-provider", "", "Default T3 provider")

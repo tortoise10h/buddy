@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 )
@@ -19,7 +18,7 @@ func newDemoCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "demo",
-		Short: "Focus task tab in Rex and optionally launch dev server split",
+		Short: "Focus task tab and optionally launch dev server split",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessID, winID, blkID, projName, taskSlug, engName, err := resolveTargetWithEngine(project, task, "", "", "", engineName)
 			if err != nil {
@@ -53,7 +52,7 @@ func newDemoCmd() *cobra.Command {
 				"focused":   true,
 				"dev_split": devBlockID,
 			}
-			enc := json.NewEncoder(os.Stdout)
+			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetIndent("", "  ")
 			return enc.Encode(resp)
 		},
@@ -63,7 +62,7 @@ func newDemoCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&task, "task", "t", "", "Task slug")
 	cmd.Flags().StringVar(&cmdStr, "cmd", "", "Command to run in dev split pane (e.g. 'npm run dev')")
 	cmd.Flags().BoolVar(&focusOnly, "focus-only", false, "Only switch focus without launching dev split")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }

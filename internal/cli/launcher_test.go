@@ -131,3 +131,73 @@ func TestBuddyLauncher_HelpText(t *testing.T) {
 		t.Errorf("expected old 'Launch or switch to' text to be removed from help, got:\n%s", output)
 	}
 }
+
+func TestBuddyLauncher_HerdrOrchestratorAgent(t *testing.T) {
+	buddyScript, err := filepath.Abs(filepath.Join("..", "..", "bin", "buddy"))
+	if err != nil {
+		t.Fatalf("failed to resolve bin/buddy path: %v", err)
+	}
+
+	tmpHome := t.TempDir()
+	tmpBuddyDir := filepath.Join(tmpHome, ".buddy")
+	tmpBin := t.TempDir()
+	if err := os.MkdirAll(tmpBuddyDir, 0755); err != nil {
+		t.Fatalf("failed to create tmpBuddyDir: %v", err)
+	}
+
+	mockBuddyCtl := filepath.Join(tmpBin, "buddy-ctl")
+	buddyCtlScript := `#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  init)
+    mkdir -p "$BUDDY_DIR"
+    echo '{"status":"ok"}'
+    ;;
+  engine)
+    echo '{"detected_host":"herdr","engine":"herdr","source":"host_detection"}'
+    ;;
+  config)
+    if [ "${2:-}" = "get" ] && [ "${3:-}" = "engines.herdr.orchestrator_agent" ]; then
+      echo '{"value":"pi"}'
+    elif [ "${2:-}" = "get" ] && [ "${3:-}" = "engines.rex.orchestrator_agent" ]; then
+      echo '{"value":"agy"}'
+    elif [ "${2:-}" = "get" ] && [ "${3:-}" = "agents.pi.command" ]; then
+      echo '{"value":["pi","--herdr-mode"]}'
+    else
+      echo '{"value":null}'
+    fi
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(mockBuddyCtl, []byte(buddyCtlScript), 0755); err != nil {
+		t.Fatalf("failed to write mock buddy-ctl: %v", err)
+	}
+
+	mockPi := filepath.Join(tmpBin, "pi")
+	piScript := `#!/usr/bin/env bash
+echo "HERDR_ORCH_ARGS=$*"
+`
+	if err := os.WriteFile(mockPi, []byte(piScript), 0755); err != nil {
+		t.Fatalf("failed to write mock pi: %v", err)
+	}
+
+	cmd := exec.Command(buddyScript, "--", "--model", "sonnet")
+	cmd.Env = []string{
+		"HOME=" + tmpHome,
+		"BUDDY_DIR=" + tmpBuddyDir,
+		"HC_TERMINAL_ID=t7",
+		"PATH=" + tmpBin + ":" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bin/buddy failed: %v\noutput: %s", err, string(out))
+	}
+
+	output := string(out)
+	if !strings.Contains(output, "HERDR_ORCH_ARGS=--herdr-mode --model sonnet") {
+		t.Errorf("expected pi launched with herdr orchestrator config, got:\n%s", output)
+	}
+}

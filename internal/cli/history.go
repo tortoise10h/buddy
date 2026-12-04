@@ -70,7 +70,7 @@ func newTaskHistoryCmd() *cobra.Command {
 
 	cmd.Flags().StringVarP(&projectName, "project", "p", "", "Filter by project name")
 	cmd.Flags().StringVarP(&taskSlug, "task", "t", "", "Filter by task slug")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Filter by execution engine (rex, t3, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Filter by execution engine (rex, herdr, t3, opencode)")
 	cmd.Flags().StringVar(&sinceSpec, "since", "", "Filter records since duration/date (e.g. 24h, 7d, 2006-01-02, RFC3339)")
 	cmd.Flags().IntVar(&limit, "limit", 20, "Maximum number of records to return (-1 for all)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output JSON array")

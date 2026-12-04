@@ -33,7 +33,7 @@ Positional Agent:
 Agent Resolution:
   1. CLI argument (--agent, -a, or positional)
   2. BUDDY_AGENT environment variable
-  3. config.engines.rex.orchestrator_agent (in ~/.buddy/config.json)
+  3. config.engines.<engine>.orchestrator_agent (in ~/.buddy/config.json)
   4. Default fallback: agy
 
 Passthrough:
@@ -133,16 +133,48 @@ if [ -z "$CHOSEN_AGENT" ] && [ -n "${BUDDY_AGENT:-}" ]; then
 fi
 
 # Resolve orchestrator agent name:
-# Precedence: CLI argument (--agent/-a/positional) -> BUDDY_AGENT env -> engines.rex.orchestrator_agent -> "agy"
+# Precedence: CLI argument (--agent/-a/positional) -> BUDDY_AGENT env -> engines.<engine>.orchestrator_agent -> engines.rex.orchestrator_agent -> "agy"
 RESOLVED_AGENT="$CHOSEN_AGENT"
 if [ -z "$RESOLVED_AGENT" ]; then
+    ACTIVE_ENGINE="rex"
+    if [ -n "$BUDDY_CTL_CMD" ]; then
+        ENG_JSON="$("$BUDDY_CTL_CMD" engine --json 2>/dev/null || true)"
+        if [ -n "$ENG_JSON" ]; then
+            PARSED_ENGINE=""
+            if command -v jq >/dev/null 2>&1; then
+                PARSED_ENGINE="$(printf '%s\n' "$ENG_JSON" | jq -r '.engine // empty' 2>/dev/null || true)"
+            else
+                PARSED_ENGINE="$(printf '%s\n' "$ENG_JSON" | grep -o '"engine": *"[^"]*"' | head -n 1 | cut -d'"' -f4 || true)"
+            fi
+            case "$PARSED_ENGINE" in
+                rex|herdr)
+                    ACTIVE_ENGINE="$PARSED_ENGINE"
+                    ;;
+                t3|opencode|"")
+                    ACTIVE_ENGINE="rex"
+                    ;;
+                *)
+                    ACTIVE_ENGINE="$PARSED_ENGINE"
+                    ;;
+            esac
+        fi
+    fi
+
     ORCH_AGENT=""
     if [ -n "$BUDDY_CTL_CMD" ]; then
-        CFG_OUT="$("$BUDDY_CTL_CMD" config get engines.rex.orchestrator_agent 2>/dev/null || true)"
+        CFG_OUT="$("$BUDDY_CTL_CMD" config get "engines.${ACTIVE_ENGINE}.orchestrator_agent" 2>/dev/null || true)"
         if command -v jq >/dev/null 2>&1; then
             ORCH_AGENT="$(echo "$CFG_OUT" | jq -r '.value // empty' 2>/dev/null || true)"
         else
             ORCH_AGENT="$(echo "$CFG_OUT" | grep -o '"value": *"[^"]*"' | head -n 1 | cut -d'"' -f4 || true)"
+        fi
+        if { [ "$ORCH_AGENT" = "null" ] || [ -z "$ORCH_AGENT" ]; } && [ "$ACTIVE_ENGINE" != "rex" ]; then
+            CFG_OUT="$("$BUDDY_CTL_CMD" config get engines.rex.orchestrator_agent 2>/dev/null || true)"
+            if command -v jq >/dev/null 2>&1; then
+                ORCH_AGENT="$(echo "$CFG_OUT" | jq -r '.value // empty' 2>/dev/null || true)"
+            else
+                ORCH_AGENT="$(echo "$CFG_OUT" | grep -o '"value": *"[^"]*"' | head -n 1 | cut -d'"' -f4 || true)"
+            fi
         fi
     fi
     if [ "$ORCH_AGENT" = "null" ] || [ -z "$ORCH_AGENT" ]; then

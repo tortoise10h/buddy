@@ -17,7 +17,13 @@ func clearAllHostSignals(t *testing.T) {
 	for _, v := range host.RexSignalVars {
 		t.Setenv(v, "")
 	}
+	for _, v := range host.HerdrSignalVars {
+		t.Setenv(v, "")
+	}
 	for _, v := range host.T3SignalVars {
+		t.Setenv(v, "")
+	}
+	for _, v := range host.OpenCodeSignalVars {
 		t.Setenv(v, "")
 	}
 	t.Setenv("BUDDY_ENGINE", "")
@@ -185,6 +191,73 @@ func TestEngineCmd_HostAlias(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected 'host' to be an alias of 'engine' command, got %v", aliases)
+	}
+}
+
+func TestEngineCmd_HerdrDetection(t *testing.T) {
+	clearAllHostSignals(t)
+	tmpDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", tmpDir)
+
+	t.Setenv("HC_TERMINAL_ID", "t7")
+	t.Setenv("HC_TERMINAL_SOCKET", "/tmp/default.sock")
+
+	cmd := newEngineCmd()
+	stdout, _, err := captureOutput(t, func() error {
+		return cmd.Execute()
+	})
+	if err != nil {
+		t.Fatalf("engine cmd failed: %v", err)
+	}
+
+	if !strings.Contains(stdout, "Detected Host: herdr") {
+		t.Errorf("expected 'Detected Host: herdr' in stdout, got %q", stdout)
+	}
+	if !strings.Contains(stdout, "Resolved Engine: herdr (source: host_detection)") {
+		t.Errorf("expected 'Resolved Engine: herdr (source: host_detection)' in stdout, got %q", stdout)
+	}
+	if !strings.Contains(stdout, "HC_TERMINAL_ID=t7") {
+		t.Errorf("expected HC_TERMINAL_ID signal in stdout, got %q", stdout)
+	}
+	if !strings.Contains(stdout, "HC_TERMINAL_SOCKET=/tmp/default.sock") {
+		t.Errorf("expected HC_TERMINAL_SOCKET signal in stdout, got %q", stdout)
+	}
+}
+
+func TestEngineCmd_HerdrDetection_JSON(t *testing.T) {
+	clearAllHostSignals(t)
+	tmpDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", tmpDir)
+
+	t.Setenv("HC_TERMINAL_ID", "t42")
+
+	cmd := newEngineCmd()
+	cmd.SetArgs([]string{"--json"})
+
+	stdout, _, err := captureOutput(t, func() error {
+		return cmd.Execute()
+	})
+	if err != nil {
+		t.Fatalf("engine cmd failed: %v", err)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+		t.Fatalf("failed to parse json output: %v, output was %q", err, stdout)
+	}
+
+	if payload["detected_host"] != string(host.HostHerdr) {
+		t.Errorf("expected detected_host = herdr, got %v", payload["detected_host"])
+	}
+	if payload["engine"] != "herdr" {
+		t.Errorf("expected engine = herdr, got %v", payload["engine"])
+	}
+	if payload["source"] != "host_detection" {
+		t.Errorf("expected source = host_detection, got %v", payload["source"])
+	}
+	signals, ok := payload["signals"].(map[string]any)
+	if !ok || signals["HC_TERMINAL_ID"] != "t42" {
+		t.Errorf("expected signals to contain HC_TERMINAL_ID: %v", payload["signals"])
 	}
 }
 

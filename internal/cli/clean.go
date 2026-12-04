@@ -211,7 +211,7 @@ log; it does NOT delete T3 threads from the T3 UI or remove git worktrees/branch
 	cmd.Flags().BoolVar(&allClosed, "all-closed", false, "Clean all tasks with status 'closed' or 'done' (all projects, or scoped by -p)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be cleaned without modifying state or history")
 	cmd.Flags().BoolVar(&pruneEmptyProject, "prune-empty-project", false, "Remove the project entry from state when no tasks or untracked windows remain")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }

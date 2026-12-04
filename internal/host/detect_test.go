@@ -322,6 +322,106 @@ func TestDetectHostFromEnv(t *testing.T) {
 			},
 			wantDetails: "conflicting Rex and T3 signals detected; T3 selected as innermost context",
 		},
+		{
+			name: "herdr individual signal: HC_TERMINAL_ID",
+			env: map[string]string{
+				"HC_TERMINAL_ID": "t7",
+			},
+			wantKind: HostHerdr,
+			wantSignals: map[string]string{
+				"HC_TERMINAL_ID": "t7",
+			},
+			wantDetails: "detected Herdr host environment",
+		},
+		{
+			name: "herdr individual signal: HC_TERMINAL_SOCKET",
+			env: map[string]string{
+				"HC_TERMINAL_SOCKET": "/Users/sunday/.local/state/herdr-core/default/default.sock",
+			},
+			wantKind: HostHerdr,
+			wantSignals: map[string]string{
+				"HC_TERMINAL_SOCKET": "/Users/sunday/.local/state/herdr-core/default/default.sock",
+			},
+			wantDetails: "detected Herdr host environment",
+		},
+		{
+			name: "herdr full pane signals ignore TERM_PROGRAM=ghostty",
+			env: map[string]string{
+				"HC_TERMINAL_ID":     "t4",
+				"HC_TERMINAL_SOCKET": "/Users/sunday/.local/state/herdr-core/default/default.sock",
+				"TERM_PROGRAM":       "ghostty",
+				"COLORTERM":          "truecolor",
+			},
+			wantKind: HostHerdr,
+			wantSignals: map[string]string{
+				"HC_TERMINAL_ID":     "t4",
+				"HC_TERMINAL_SOCKET": "/Users/sunday/.local/state/herdr-core/default/default.sock",
+			},
+			wantDetails: "detected Herdr host environment",
+		},
+		{
+			name: "excluded signal: standalone ghostty, legacy HERDR_ENV, and client-side HC_SESSION/HC_SOCKET stay unknown",
+			env: map[string]string{
+				"TERM_PROGRAM": "ghostty",
+				"HERDR_ENV":    "1",
+				"HC_SESSION":   "default",
+				"HC_SOCKET":    "/tmp/hc.sock",
+			},
+			wantKind:    HostUnknown,
+			wantSignals: map[string]string{},
+			wantDetails: "no known host signals detected",
+		},
+		{
+			name: "excluded signal: ghostty TERM_PROGRAM does not interfere with Rex",
+			env: map[string]string{
+				"REX_SESSION":  "session:123",
+				"TERM_PROGRAM": "ghostty",
+			},
+			wantKind: HostRex,
+			wantSignals: map[string]string{
+				"REX_SESSION": "session:123",
+			},
+			wantDetails: "detected Rex host environment",
+		},
+		{
+			name: "conflict: both Herdr and T3 present -> T3 wins as innermost context",
+			env: map[string]string{
+				"HC_TERMINAL_ID":   "t2",
+				"T3CODE_THREAD_ID": "th_nested123",
+			},
+			wantKind: HostT3,
+			wantSignals: map[string]string{
+				"HC_TERMINAL_ID":   "t2",
+				"T3CODE_THREAD_ID": "th_nested123",
+			},
+			wantDetails: "conflicting Herdr and T3 signals detected; T3 selected as innermost context",
+		},
+		{
+			name: "conflict: both Herdr and OpenCode present -> OpenCode wins as innermost context",
+			env: map[string]string{
+				"HC_TERMINAL_ID":      "t2",
+				"OPENCODE_SESSION_ID": "ses_inner",
+			},
+			wantKind: HostOpenCode,
+			wantSignals: map[string]string{
+				"HC_TERMINAL_ID":      "t2",
+				"OPENCODE_SESSION_ID": "ses_inner",
+			},
+			wantDetails: "conflicting host signals detected; OpenCode selected as innermost context",
+		},
+		{
+			name: "conflict: both Rex and Herdr present -> Herdr wins as innermost context",
+			env: map[string]string{
+				"REX_SESSION":    "session:123",
+				"HC_TERMINAL_ID": "t5",
+			},
+			wantKind: HostHerdr,
+			wantSignals: map[string]string{
+				"REX_SESSION":    "session:123",
+				"HC_TERMINAL_ID": "t5",
+			},
+			wantDetails: "conflicting Rex and Herdr signals detected; Herdr selected as innermost context",
+		},
 	}
 
 	for _, tt := range tests {

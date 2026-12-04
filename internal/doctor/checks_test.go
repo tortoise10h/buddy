@@ -84,3 +84,87 @@ func TestDoctor_DetectAndFix(t *testing.T) {
 		t.Fatalf("expected [fixed] markers in FormatHuman output:\n%s", buf.String())
 	}
 }
+
+func TestDoctor_HerdrEngineAndHarnessChecks(t *testing.T) {
+	tmpHome := t.TempDir()
+	buddyDir := filepath.Join(tmpHome, ".buddy")
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("BUDDY_DIR", buddyDir)
+
+	projRoot := filepath.Join(tmpHome, "Projects")
+	_ = os.MkdirAll(filepath.Join(projRoot, "demo-app"), 0755)
+
+	cfg := config.DefaultConfig()
+	cfg.ProjectsRoots = []string{projRoot}
+	cfg.DefaultEngine = "herdr"
+	herdrCfg := cfg.Engines["herdr"]
+	herdrCfg.WorkerAgent = "pi"
+	cfg.Engines["herdr"] = herdrCfg
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	fakeBin := filepath.Join(tmpHome, ".local", "bin")
+	_ = os.MkdirAll(fakeBin, 0755)
+
+	// Case 1: hc and pi are installed -> herdr (default) passes, worker (pi) passes.
+	rep := Run(context.Background(), Options{
+		HomeDir:  tmpHome,
+		BuddyDir: buddyDir,
+		Fix:      true,
+		Getenv:   func(string) string { return "" },
+		LookPath: func(name string) (string, error) {
+			switch name {
+			case "buddy-ctl", "buddy", "hc", "agy", "pi":
+				return filepath.Join(fakeBin, name), nil
+			default:
+				return "", os.ErrNotExist
+			}
+		},
+	})
+
+	findCheck := func(checks []CheckResult, name string) (CheckResult, bool) {
+		for _, c := range checks {
+			if c.Name == name {
+				return c, true
+			}
+		}
+		return CheckResult{}, false
+	}
+
+	herdrCheck, ok := findCheck(rep.Checks, "herdr (default)")
+	if !ok {
+		t.Fatalf("expected 'herdr (default)' check in report: %+v", rep.Checks)
+	}
+	if herdrCheck.Status != StatusPass {
+		t.Fatalf("expected herdr (default) pass, got %+v", herdrCheck)
+	}
+	workerCheck, ok := findCheck(rep.Checks, "worker (pi)")
+	if !ok || workerCheck.Status != StatusPass {
+		t.Fatalf("expected worker (pi) pass for herdr config, got %+v (found=%v)", workerCheck, ok)
+	}
+	if rep.Summary.Fail != 0 {
+		var buf bytes.Buffer
+		FormatHuman(&buf, rep)
+		t.Fatalf("expected 0 failures when hc is installed:\n%s", buf.String())
+	}
+
+	// Case 2: hc is missing while default_engine == "herdr" -> herdr (default) fails.
+	missingRep := Run(context.Background(), Options{
+		HomeDir:  tmpHome,
+		BuddyDir: buddyDir,
+		Getenv:   func(string) string { return "" },
+		LookPath: func(name string) (string, error) {
+			switch name {
+			case "buddy-ctl", "buddy", "agy", "pi":
+				return filepath.Join(fakeBin, name), nil
+			default:
+				return "", os.ErrNotExist
+			}
+		},
+	})
+	missingCheck, ok := findCheck(missingRep.Checks, "herdr (default)")
+	if !ok || missingCheck.Status != StatusFail {
+		t.Fatalf("expected herdr (default) fail when hc missing, got %+v (found=%v)", missingCheck, ok)
+	}
+}

@@ -83,6 +83,27 @@ func TestResolveEnginePrecedence(t *testing.T) {
 			wantHost:   host.HostRex,
 		},
 		{
+			name:       "Tier 3: host Herdr beats cfg.DefaultEngine='rex'",
+			flag:       "",
+			env:        map[string]string{"HC_TERMINAL_ID": "t7"},
+			cfg:        &config.Config{DefaultEngine: "rex"},
+			wantEngine: "herdr",
+			wantSource: SourceHostDetection,
+			wantHost:   host.HostHerdr,
+		},
+		{
+			name: "Tier 3: host conflict Herdr+T3 resolves to t3 and beats config",
+			flag: "",
+			env: map[string]string{
+				"HC_TERMINAL_ID":   "t7",
+				"T3CODE_THREAD_ID": "th_inner",
+			},
+			cfg:        &config.Config{DefaultEngine: "herdr"},
+			wantEngine: "t3",
+			wantSource: SourceHostDetection,
+			wantHost:   host.HostT3,
+		},
+		{
 			name: "Tier 3: host conflict Rex+T3 resolves to t3 and beats config",
 			flag: "",
 			env: map[string]string{
@@ -187,6 +208,20 @@ func TestWarnUnknownHost(t *testing.T) {
 	res4.WarnUnknownHost(&buf4)
 	if buf4.Len() != 0 {
 		t.Errorf("WarnUnknownHost should not warn on known host, got %q", buf4.String())
+	}
+
+	// Case 5: Known host (Herdr) - no warning
+	res5 := EngineResolution{
+		EngineName: "herdr",
+		Source:     SourceHostDetection,
+		HostInfo: host.HostInfo{
+			Kind: host.HostHerdr,
+		},
+	}
+	var buf5 bytes.Buffer
+	res5.WarnUnknownHost(&buf5)
+	if buf5.Len() != 0 {
+		t.Errorf("WarnUnknownHost should not warn on known Herdr host, got %q", buf5.String())
 	}
 }
 

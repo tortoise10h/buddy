@@ -94,7 +94,7 @@ func newSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&text, "text", "", "Text to send to the pane")
 	cmd.Flags().StringVar(&key, "key", "", "Key or shortcut to send (e.g. enter, ctrl+c, esc)")
 	cmd.Flags().BoolVar(&noEnter, "no-enter", false, "Do not press enter after typing text")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }

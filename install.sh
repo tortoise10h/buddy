@@ -59,7 +59,7 @@ Environment variables (forwarded to `buddy-ctl setup`):
   BUDDY_BUILD=1             Equivalent to --build
   BUDDY_NONINTERACTIVE=1    Run `buddy-ctl setup --non-interactive`
   BUDDY_PROJECTS_ROOTS=...  Colon- or comma-separated list of project roots
-  BUDDY_DEFAULT_ENGINE=     Fallback engine (rex, wezterm, t3, opencode)
+  BUDDY_DEFAULT_ENGINE=     Fallback engine (rex, herdr, t3, opencode)
   BUDDY_ORCHESTRATOR_AGENT= Terminal orchestrator harness (default: agy)
   BUDDY_WORKER_AGENT=       Terminal worker harness (default: agy)
   BUDDY_T3_PROVIDER=        T3 provider

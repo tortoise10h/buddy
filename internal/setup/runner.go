@@ -215,7 +215,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	ocAgent = firstNonEmpty(opts.OpenCodeAgent, getenv("BUDDY_OPENCODE_AGENT"), ocAgent)
 	ocModel = firstNonEmpty(opts.OpenCodeModel, getenv("BUDDY_OPENCODE_MODEL"), ocModel)
 
-	// Default platform selection for Step 2 (only rex, opencode, t3)
+	// Default platform selection for Step 2 (rex, herdr, opencode, t3)
 	initialPlatforms := defaultSelectedPlatforms(probe, defEngine)
 
 	// Notifications default: false on fresh interactive setup (Step 4 default); preserve on upgrade
@@ -310,7 +310,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				cfg.Engines["opencode"] = ocCfg
 			}
 		}
-		if wantSection("agents") && (formState.HasSelectedEngine("rex") || !prompter.IsInteractive()) {
+		if wantSection("agents") && (formState.HasSelectedEngine("rex") || formState.HasSelectedEngine("herdr") || !prompter.IsInteractive()) {
 			cfg.SetTerminalAgents(formState.OrchestratorAgent, formState.WorkerAgent)
 		}
 		if len(sectionSet) == 0 {
@@ -402,6 +402,15 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 
 	notifEnabled := cfg.DesktopNotificationsEnabled()
 
+	agentEngine := cfg.DefaultEngine
+	if agentEngine == "" || config.IsNonTerminalEngine(agentEngine) {
+		if formState.HasSelectedEngine("herdr") && !formState.HasSelectedEngine("rex") {
+			agentEngine = "herdr"
+		} else {
+			agentEngine = "rex"
+		}
+	}
+
 	res := &Result{
 		Status:               "ok",
 		Mode:                 modeName,
@@ -412,8 +421,8 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		DiscoveredRepos:      len(discovered),
 		SelectedEngines:      formState.SelectedEngines,
 		DefaultEngine:        cfg.DefaultEngine,
-		OrchestratorAgent:    cfg.GetEffectiveOrchestratorAgent("rex"),
-		WorkerAgent:          cfg.GetEffectiveWorkerAgent("rex"),
+		OrchestratorAgent:    cfg.GetEffectiveOrchestratorAgent(agentEngine),
+		WorkerAgent:          cfg.GetEffectiveWorkerAgent(agentEngine),
 		T3Provider:           t3Prov,
 		T3Model:              t3Mod,
 		OpenCodeModel:        formState.OpenCodeModel,
@@ -430,7 +439,7 @@ func defaultSelectedPlatforms(probe *ProbeResult, existingDefault string) []stri
 	var selected []string
 	seen := make(map[string]bool)
 	add := func(name string) {
-		if name != "rex" && name != "opencode" && name != "t3" {
+		if name != "rex" && name != "herdr" && name != "opencode" && name != "t3" {
 			return
 		}
 		if !seen[name] {
@@ -442,6 +451,9 @@ func defaultSelectedPlatforms(probe *ProbeResult, existingDefault string) []stri
 	if probe != nil {
 		if probe.HasRex {
 			add("rex")
+		}
+		if probe.HasHerdr {
+			add("herdr")
 		}
 		if probe.HasOpenCode {
 			add("opencode")
@@ -701,11 +713,23 @@ func existingTerminalAgent(cfg *config.Config, orchestrator bool) string {
 	if cfg == nil || cfg.Engines == nil {
 		return ""
 	}
-	ec := cfg.Engines["rex"]
-	if orchestrator {
-		return strings.TrimSpace(ec.OrchestratorAgent)
+	candidates := []string{"rex", "herdr"}
+	if cfg.DefaultEngine != "" && !config.IsNonTerminalEngine(cfg.DefaultEngine) {
+		candidates = []string{cfg.DefaultEngine, "rex", "herdr"}
 	}
-	return strings.TrimSpace(ec.WorkerAgent)
+	for _, eng := range candidates {
+		ec, ok := cfg.Engines[eng]
+		if !ok {
+			continue
+		}
+		if orchestrator && strings.TrimSpace(ec.OrchestratorAgent) != "" {
+			return strings.TrimSpace(ec.OrchestratorAgent)
+		}
+		if !orchestrator && strings.TrimSpace(ec.WorkerAgent) != "" {
+			return strings.TrimSpace(ec.WorkerAgent)
+		}
+	}
+	return ""
 }
 
 func splitProviderModel(prov, model, fallbackProv string) (string, string) {

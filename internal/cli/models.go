@@ -150,7 +150,7 @@ func newModelsCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent CLI to inspect (agy, pi, opencode, claude, codex, etc.)")
-	cmd.Flags().StringVar(&flagEngine, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&flagEngine, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 	cmd.Flags().StringVarP(&query, "query", "q", "", "Case-insensitive filter across model id, name, and provider")
 	cmd.Flags().StringVarP(&formatStr, "format", "f", "json", "Output format: json, table, brief")
 

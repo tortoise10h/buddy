@@ -63,6 +63,8 @@ type ProbeResult struct {
 
 	HasRex             bool   `json:"has_rex"`
 	RexPath            string `json:"rex_path,omitempty"`
+	HasHerdr           bool   `json:"has_herdr"`
+	HerdrPath          string `json:"herdr_path,omitempty"`
 	HasWezTerm         bool   `json:"has_wezterm"`
 	WezTermPath        string `json:"wezterm_path,omitempty"`
 	HasT3              bool   `json:"has_t3"`
@@ -152,6 +154,15 @@ func Probe(_ context.Context, opts ProbeOptions) *ProbeResult {
 		res.HasRex = true
 		res.RexPath = p
 	}
+	if p, err := lookPath("hc"); err == nil {
+		res.HasHerdr = true
+		res.HerdrPath = p
+	} else if opts.LookPath == nil {
+		if p := findHCBinary(homeDir); p != "" {
+			res.HasHerdr = true
+			res.HerdrPath = p
+		}
+	}
 	if p, err := lookPath("wezterm"); err == nil {
 		res.HasWezTerm = true
 		res.WezTermPath = p
@@ -206,11 +217,14 @@ func (p *ProbeResult) RecommendedEngine(existing string) string {
 		return existing
 	}
 	switch p.DetectedHost {
-	case "rex", "t3", "opencode":
+	case "rex", "herdr", "t3", "opencode":
 		return p.DetectedHost
 	}
 	if p.HasRex {
 		return "rex"
+	}
+	if p.HasHerdr {
+		return "herdr"
 	}
 	if p.HasOpenCode {
 		return "opencode"
@@ -222,6 +236,20 @@ func (p *ProbeResult) RecommendedEngine(existing string) string {
 		return "wezterm"
 	}
 	return "rex"
+}
+
+func findHCBinary(homeDir string) string {
+	var candidates []string
+	if homeDir != "" {
+		candidates = append(candidates, filepath.Join(homeDir, ".local", "bin", "hc"))
+	}
+	candidates = append(candidates, "/opt/homebrew/bin/hc", "/usr/local/bin/hc")
+	for _, c := range candidates {
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+			return c
+		}
+	}
+	return ""
 }
 
 // RecommendedHarness returns the best default harness given an existing value.

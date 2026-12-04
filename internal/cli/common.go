@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tortoise10h/buddy/internal/backend"
+	"github.com/tortoise10h/buddy/internal/backend/herdr"
 	"github.com/tortoise10h/buddy/internal/backend/opencode"
 	"github.com/tortoise10h/buddy/internal/backend/rex"
 	"github.com/tortoise10h/buddy/internal/config"
@@ -28,6 +30,11 @@ func getRegistry() *engine.Registry {
 		// Register Rex terminal engine
 		rexBackend := rex.NewRexBackend()
 		defaultRegistry.Register("rex", engine.NewTerminalEngine(rexBackend))
+
+		// Register Herdr terminal engine
+		if herdrBackend := defaultHerdrBackend(); herdrBackend != nil {
+			defaultRegistry.Register("herdr", engine.NewTerminalEngine(herdrBackend))
+		}
 
 		// Register T3 engine
 		defaultRegistry.Register("t3", engine.NewT3Engine())
@@ -53,6 +60,45 @@ func getRegistry() *engine.Registry {
 
 func getEngine(name string) (engine.Engine, error) {
 	return getRegistry().Get(name)
+}
+
+// defaultRexBackend returns the injectable Rex backend used by status --sync, adopt, and ensure-session.
+var defaultRexBackend = func() backend.TerminalBackend {
+	return rex.NewRexBackend()
+}
+
+// defaultHerdrBackend returns the injectable Herdr backend used by status --sync, adopt, and ensure-session.
+var defaultHerdrBackend = func() backend.TerminalBackend {
+	return herdr.NewHerdrBackend()
+}
+
+// terminalBackendForEngine returns the TerminalBackend for a terminal engine ("rex", "herdr"),
+// or nil for non-terminal / unknown engines.
+func terminalBackendForEngine(engineName string) backend.TerminalBackend {
+	switch state.NormalizeEngine(engineName) {
+	case "rex":
+		return defaultRexBackend()
+	case "herdr":
+		return defaultHerdrBackend()
+	default:
+		return nil
+	}
+}
+
+func engineDisplayName(engineName string) string {
+	switch strings.ToLower(strings.TrimSpace(engineName)) {
+	case "", "rex":
+		return "Rex"
+	case "herdr":
+		return "Herdr"
+	case "t3":
+		return "T3"
+	case "opencode":
+		return "OpenCode"
+	default:
+		s := strings.TrimSpace(engineName)
+		return strings.ToUpper(s[:1]) + s[1:]
+	}
 }
 
 type workerResolution struct {

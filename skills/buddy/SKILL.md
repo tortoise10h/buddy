@@ -23,11 +23,12 @@ Before calling `buddy-ctl dispatch`, compare the user's request against open tra
 | **Tier 3: Distinct (`< 30%`)** | Clearly a different feature, bug, or subsystem. | **Dispatch New Tab**: Run `buddy-ctl dispatch -p <proj> -t <slug> -m "<prompt>"`. |
 
 ### Handling the CLI Candidate Duplicate Guard
-`buddy-ctl dispatch` and `buddy-ctl task start` enforce this rule automatically. If a live task or untracked window in the same project matches the requested `--task` slug or shares domain tokens, the CLI exits with an error listing the candidate(s):
+`buddy-ctl dispatch` and `buddy-ctl task start` enforce this rule automatically as an implementation-dispatch guard (not a scouting cap). If a live task or untracked window in the same project matches the requested `--task` slug or shares domain tokens, the CLI exits with an error listing the candidate(s):
 - **Do NOT blindly re-run with `--force`.**
 - If the match is Tier 1 (unambiguous same task), use `buddy-ctl send`.
 - If the match is Tier 2 (uncertain), present the candidate list to the user and ask.
-- Only pass `--force` (`buddy-ctl dispatch -p <proj> -t <slug> -m "<prompt>" --force`) after the user explicitly confirms they want a separate tab.
+- If another implementation session is already running in the same repo and you intend to spawn a new implementing session, **STOP and ASK** the user whether to implement concurrently in the same repo or in a separate isolated git worktree (via harness subagent worktree isolation); enforce **one writer per cwd/worktree**.
+- Only pass `--force` (`buddy-ctl dispatch -p <proj> -t <slug> -m "<prompt>" --force`) after the user explicitly confirms in the current conversation that they want a separate tab.
 
 ---
 
@@ -103,7 +104,7 @@ Every `dispatch`, `send`, and `batch` JSON response includes a computed `recomme
 
 ### 1. Dispatch & Pickup Verification (`picked_up` & `pickup_reason`)
 ```sh
-buddy-ctl dispatch --project <proj> --prompt "<prompt>" [--task <slug>] [--agent agy|pi|opencode] [--model <model>] [--engine rex|t3|opencode] [--force]
+buddy-ctl dispatch --project <proj> --prompt "<prompt>" [--task <slug>] [--agent agy|pi|opencode] [--model <model>] [--engine rex|herdr|t3|opencode] [--force]
 ```
 - Omitting `--model` (and `BUDDY_MODEL`) leaves worker commands untouched so each CLI/engine uses its own configured or last-used default model.
 - Use `buddy-ctl models [--agent <name>] [--engine <eng>] [--query <q>]` to inspect available models before passing `--model`.
@@ -166,7 +167,10 @@ Delegate investigatory dispatches (requiring repo reads, `git` checks, or multi-
 
 ### 1. Trigger, Concurrency & Invocation
 - **Trigger**: See the Execution Routing Rule in `templates/orchestrator-AGENTS.md` (anything needing repo reading, `git` inspection, or multi-tab disambiguation before a brief).
-- **Concurrency**: **Max 1 active Scout per project** (cross-project parallel allowed). If a second investigatory request arrives for the same project while a Scout is running, reply in 1 line (*"Already scouting `<project>`; I'll handle this right after it reports (or reply 'cancel' to redirect it)."*) and queue it. `buddy-ctl dispatch`/`task start` enforce `findCandidateCollisions` and `.state.lock` as a secondary net.
+- **Concurrency & Implementation Conflict Guard**:
+  - **Scouting (No Cap)**: Read-only scouting (codebase recon, `git` inspection, multi-tab disambiguation, brief authoring) has **no per-project concurrency cap**. Any number of `Buddy Scout` subagents may run concurrently on the same project to investigate different problems. Do **not** queue or serialize Scouts.
+  - **Implementation Conflict Guard (One Writer per cwd/worktree)**: The concurrency guard applies **only to implementation**. If a Scout intends to spawn a new agent session that **implements a change** in a repo where another implementation session is already running, the Scout must **STOP and return `status: needs_decision`** so Buddy asks the user to choose: **(a)** implement concurrently in the same repo, or **(b)** implement in a separate isolated git worktree (via harness subagent worktree isolation; `buddy-ctl` has no `--worktree` flag). Never decide on behalf of the user, never silently pass `--force`, and never start a second writer in the same cwd/worktree.
+  - **Secondary Net**: `buddy-ctl dispatch`/`task start` enforce `findCandidateCollisions` and `.state.lock` as a secondary net guarding **implementation dispatch** collisions—not scouting.
 - **Subagent Capability & Prompt Template**: Spawn a **write + shell-capable** subagent using your harness's subagent tool with role `"Buddy Scout: <project>"` (e.g., `TypeName="self"` or `define_subagent` with `EnableWriteTools=true`, `EnableSubagentTools=false` in Antigravity; T3 `delegate_task` write/shell role is `UNVERIFIED`—never use a read-only `research` role):
   ```text
   You are Buddy Scout for project '<project>' (proposed slug: '<slug>').
@@ -175,11 +179,11 @@ Delegate investigatory dispatches (requiring repo reads, `git` checks, or multi-
   Contract (return ONLY the YAML report: 11 required + up to 3 optional lines: pickup_reason, candidates, open_questions):
   1. Run `buddy-ctl status --sync` (and `buddy-ctl projects` / `buddy-ctl projects roots` if project is unknown).
   2. Inspect repo read-only (`git status --short`, `git branch --show-current`, relevant files, target AGENTS.md). NEVER run `git checkout`/`stash`/`reset` or edit/write/delete any repo file.
-  3. Apply 3-Tier triage (untracked_windows are always Tier 2 unless user explicitly named that tab). NEVER pass `--force` to `dispatch`, `task start`, or `task clean`.
+  3. Apply 3-Tier triage (untracked_windows are always Tier 2 unless user explicitly named that tab) and check for active implementation conflicts: if you intend to spawn a new implementing session while another implementation session is already running in the same repo/cwd, STOP and return `status: needs_decision` (enforce one writer per cwd/worktree; let the user choose concurrent in same repo vs. isolated git worktree). NEVER pass `--force` to `dispatch`, `task start`, or `task clean`.
   4. Write brief to `~/.buddy/briefs/<YYYYMMDD-HHMMSS>-<project>-<slug>.md` (even on Tier 2 needs_decision).
   5. Tier 1 (>=90% tracked): `buddy-ctl send -p "<project>" -t "<slug>" --text "$(cat '<brief_path>')"`.
-     Tier 2 (30-89%, untracked, dirty conflict, or collision): STOP and return `status: needs_decision`.
-     Tier 3 (<30%): `buddy-ctl dispatch -p "<project>" -t "<slug>" -m "$(cat '<brief_path>')" [--model <chosen>]` (pass `--model` only if the user explicitly requested one; otherwise omit to use the worker's default model). If `picked_up: false`, run modal recovery (max 2 attempts).
+     Tier 2 (30-89%, untracked, dirty conflict, active implementation in same repo, or collision): STOP and return `status: needs_decision`.
+     Tier 3 (<30%, no active implementation conflict in same repo/cwd): `buddy-ctl dispatch -p "<project>" -t "<slug>" -m "$(cat '<brief_path>')" [--model <chosen>]` (pass `--model` only if the user explicitly requested one; otherwise omit to use the worker's default model). If `picked_up: false`, run modal recovery (max 2 attempts).
   6. NEVER run `buddy-ctl watch` or spawn a Watchdog; copy `recommended_watch` verbatim from CLI JSON.
   7. Return ONLY the structured YAML report (no file contents, diffs, or prose).
   ```
@@ -189,8 +193,8 @@ Delegate investigatory dispatches (requiring repo reads, `git` checks, or multi-
 - **Read-Only Repo**: Run `buddy-ctl status --sync`, `git status --short`, and `git branch --show-current`; read relevant files and target `AGENTS.md`/`CLAUDE.md`. Never mutate git state or repo files.
 - **3-Tier Triage (No `--force`)**:
   - **Tier 1 (`>=90%`, unambiguous tracked task)**: Write brief, run `buddy-ctl send -p "<p>" -t "<slug>" --text "$(cat '<brief>')"`, return `status: reused` + verbatim `recommended_watch`.
-  - **Tier 2 (`30-89%`, any `untracked_windows` unless user named that tab, dirty conflict, or CLI collision)**: Still write the brief, **stop without `--force` or `send`**, and return `status: needs_decision` with `candidates` (`{slug, kind, window_id, status, summary, why_uncertain}`).
-  - **Tier 3 (`<30%`, distinct)**: Write brief and run `buddy-ctl dispatch -p "<p>" -t "<slug>" -m "$(cat '<brief>')"`.
+  - **Tier 2 (`30-89%`, any `untracked_windows` unless user named that tab, dirty conflict, active implementation in the same repo when spawning a new implementing session, or CLI collision)**: Still write the brief, **stop without `--force` or `send`**, and return `status: needs_decision` with `candidates` (`{slug, kind, window_id, status, summary, why_uncertain}`). Never start a second writer in the same cwd/worktree without user confirmation.
+  - **Tier 3 (`<30%`, distinct and no conflicting active implementation in the same repo/cwd)**: Write brief and run `buddy-ctl dispatch -p "<p>" -t "<slug>" -m "$(cat '<brief>')"`.
 - **Brief Path, Retention & Quality**: Save to `~/.buddy/briefs/<YYYYMMDD-HHMMSS>-<project>-<slug>.md` (the **only** authorized write path; retained for audit/Tier 2 reuse, may be pruned by age/count later; never include secrets/tokens). Every brief must specify: **(1)** 1–2 sentence objective + non-goals, **(2)** verified file paths/patterns, **(3)** target `AGENTS.md` constraints, **(4)** explicit planning instructions if plan-first is wanted (no `--plan-first`), **(5)** exact verification commands + concise summary/question reporting.
 
 ### 3. Pickup Verification & Modal Recovery
@@ -229,10 +233,11 @@ next_action: "<1-line instruction for parent/user>"
 | **4. Dirty repo / wrong branch** | Read-only `git` check only. Warn worker if disjoint, else `needs_decision`. | Surface `git` state from `open_questions`; ask to proceed, switch branch, or isolate. |
 | **5. Unknown project** | Check `buddy-ctl projects` and `projects roots`; never guess. Return `failed`. | Report missing project + close matches; ask for path or `projects add-root <path>`. |
 | **6. User cancels mid-Scout** | N/A (runs in background). | Cancel Scout via harness subagent manager (e.g. `manage_subagents` kill in `agy`, if available), or `send`/`task close` if already dispatched. |
+| **7. Active implementation in same repo** | Do **not** start a second writer or pass `--force`. Save `brief_path`; return `status: needs_decision` listing running implementation session(s) in `candidates`. | Ask the user to choose: **(a)** implement concurrently in the same repo, or **(b)** implement in a separate isolated git worktree (via harness subagent worktree isolation). Never decide for the user. |
 
 - **On `dispatched` / `reused`**: Reply in 1–3 lines (no raw YAML) and **arm `Buddy Watchdog` in the same turn** using verbatim `recommended_watch` (Playbook 3).
-- **On `needs_decision`**: Ask the user with the candidate list and execute their choice inline using `brief_path` (`send` — after `task adopt -p "<proj>" -w "<win>"` if untracked — or `dispatch ... --force`).
-- **Lost-Report Recovery**: Per `templates/orchestrator-AGENTS.md`, if interrupted before the Scout reports, run `buddy-ctl status` at the start of the next turn and arm a Watchdog for any active task that appeared.
+- **On `needs_decision`**: Ask the user with the candidate list (or active implementation session(s)) and execute their explicit choice using `brief_path`: reuse via `send` (after `task adopt -p "<proj>" -w "<win>"` if untracked), dispatch concurrently in the same repo (`dispatch ... --force` only after explicit user confirmation), or run in a separate isolated git worktree via harness subagent worktree isolation.
+- **Lost-Report Recovery**: Per `templates/orchestrator-AGENTS.md`, if interrupted before one or more Scout reports arrive, run `buddy-ctl status` at the start of the next turn and arm a Watchdog for **any** active task that appeared.
 
 ---
 
@@ -317,7 +322,7 @@ next_action: "<1-line instruction for parent/user>"
 
 Buddy stores per-engine settings under `engines.<name>` in `~/.buddy/config.json` and isolates runtime state per engine under `~/.buddy/state/<engine>.json`:
 
-1. **Terminal Engines (`rex`, `wezterm`)**:
+1. **Terminal Engines (`rex`, `herdr`)**:
    - `orchestrator_agent` (default: `"agy"`): Runs the central Buddy control session (`bin/buddy`, which runs `buddy-ctl status --sync` at startup).
    - `worker_agent` (default: `"agy"`): Default CLI harness for spawned task tabs (`buddy-ctl dispatch`, `buddy-ctl task start`).
    - `session_name` (default: `"Buddy"`), `capture_lines` (default: `120`).
@@ -325,6 +330,6 @@ Buddy stores per-engine settings under `engines.<name>` in `~/.buddy/config.json
    - `provider` and `model`: Required for `t3 thread start` (e.g. `buddy-ctl config set engines.t3.provider antigravity` and `buddy-ctl config set engines.t3.model gemini-3.8-flash-medium`).
 
 ### Custom Model Selection (`--model` / `-M`)
-- Pass `--model <id>` (or `-M <id>`) on `buddy-ctl dispatch` or `buddy-ctl task start` (or `"model"` in `buddy-ctl batch` items) across `rex`, `t3`, and `opencode`. Omitting `--model` preserves each CLI/engine's default model.
+- Pass `--model <id>` (or `-M <id>`) on `buddy-ctl dispatch` or `buddy-ctl task start` (or `"model"` in `buddy-ctl batch` items) across `rex`, `herdr`, `t3`, and `opencode`. Omitting `--model` preserves each CLI/engine's default model.
 - Terminal agents configure injection via `agents.<name>.model_args` (default `["--model", "{{model}}"]`) or `agents.<name>.model_command` (e.g. `opencode` defaults to `["opencode", "mini", "--model", "{{model}}"]`), and discovery via `agents.<name>.models_cmd` and `models`.
 - To pin a model variant permanently as a named harness, add an entry to `agents` in `~/.buddy/config.json` with the model args in its `command` array (e.g. `"agy-flash": {"command": ["agy", "--model", "gemini-3.8-flash-medium"]}`) and select it via `--agent agy-flash` (passing `--model` explicitly still replaces the pinned `--model` flag cleanly without duplication).
