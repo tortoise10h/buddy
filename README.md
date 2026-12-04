@@ -30,6 +30,8 @@ Working with AI coding agents across multiple repositories quickly turns into ta
 
 [How I use Buddy in Rex terminal](https://drive.google.com/file/d/1rP3pNhMPHMfzvOCh1RUjGRIASAqDohHK/view?usp=sharing)
 
+[How I use Buddy in Herdr terminal](https://drive.google.com/file/d/1fx8or_NgyNHgeMO0Z038uiumlIm7V0b0/view?usp=sharing)
+
 [How I use Buddy in Opencode desktop](https://drive.google.com/file/d/1tio1zCzXfbu9Mqui4w_mXBFyb_izXNfY/view?usp=sharing)
 > [!note]
 > Skipped the waiting for models parts
