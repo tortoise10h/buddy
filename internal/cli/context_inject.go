@@ -13,6 +13,7 @@ import (
 	"github.com/tortoise10h/buddy/internal/config"
 	"github.com/tortoise10h/buddy/internal/engine"
 	"github.com/tortoise10h/buddy/internal/state"
+	"github.com/tortoise10h/buddy/internal/worktree"
 )
 
 type seenTaskInfo struct {
@@ -25,14 +26,29 @@ func newContextInjectCmd() *cobra.Command {
 		Use:   "context-inject",
 		Short: "PreInvocation hook handler (outputs ephemeralMessage JSON in <20ms)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Fast exit if payload specifies non-buddy workspace, or read stdin safely
+			// Fast exit if payload specifies a non-buddy workspace, or if cwd is inside a
+			// worktree subdirectory of ~/.buddy (e.g. ~/.buddy/worktree/<project>/<worktree>).
 			var payload map[string]any
-			stat, _ := os.Stdin.Stat()
-			if (stat.Mode() & os.ModeCharDevice) == 0 {
-				raw, _ := io.ReadAll(os.Stdin)
-				if len(raw) > 0 {
-					_ = json.Unmarshal(raw, &payload)
+			if stdinReader := cmd.InOrStdin(); stdinReader != nil {
+				if f, isFile := stdinReader.(*os.File); isFile {
+					if stat, sErr := f.Stat(); sErr == nil && (stat.Mode()&os.ModeCharDevice) == 0 {
+						raw, _ := io.ReadAll(f)
+						if len(raw) > 0 {
+							_ = json.Unmarshal(raw, &payload)
+						}
+					}
+				} else {
+					raw, _ := io.ReadAll(stdinReader)
+					if len(raw) > 0 {
+						_ = json.Unmarshal(raw, &payload)
+					}
 				}
+			}
+
+			buddyDir := state.GetBuddyDir()
+			if shouldSkipContextInject(payload, buddyDir) {
+				fmt.Fprintln(cmd.OutOrStdout(), "{}")
+				return nil
 			}
 
 			cfg, err := config.LoadConfig()
@@ -81,6 +97,14 @@ func newContextInjectCmd() *cobra.Command {
 				sort.Strings(taskNames)
 
 				projHasLive := len(pData.UntrackedWindows) > 0
+				projHasWorktree := false
+				for _, tName := range taskNames {
+					tData := pData.Tasks[tName]
+					if isLiveOpenTaskStatus(tData.Status) && tData.WorktreePath != nil && strings.TrimSpace(*tData.WorktreePath) != "" {
+						projHasWorktree = true
+						break
+					}
+				}
 				for _, tName := range taskNames {
 					tData := pData.Tasks[tName]
 					tKey := fmt.Sprintf("%s/%s", pName, tName)
@@ -127,7 +151,17 @@ func newContextInjectCmd() *cobra.Command {
 					if tData.LastVerifiedAt != "" && !state.IsFreshWithin(tData.LastVerifiedAt, defaultSyncTTL) {
 						staleTag = ", stale"
 					}
-					taskSummaries = append(taskSummaries, fmt.Sprintf("%s (%s, %s%s: '%s')", tKey, agent, status, staleTag, summary))
+					locTag := ""
+					if tData.WorktreePath != nil && strings.TrimSpace(*tData.WorktreePath) != "" {
+						branchLabel := filepath.Base(*tData.WorktreePath)
+						if tData.Branch != nil && strings.TrimSpace(*tData.Branch) != "" {
+							branchLabel = strings.TrimSpace(*tData.Branch)
+						}
+						locTag = ", wt:" + branchLabel
+					} else if projHasWorktree {
+						locTag = ", main"
+					}
+					taskSummaries = append(taskSummaries, fmt.Sprintf("%s (%s, %s%s%s: '%s')", tKey, agent, status, staleTag, locTag, summary))
 				}
 
 				for _, uw := range pData.UntrackedWindows {
@@ -205,4 +239,37 @@ func newContextInjectCmd() *cobra.Command {
 			return enc.Encode(out)
 		},
 	}
+}
+
+func extractHookWorkspace(payload map[string]any) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	for _, key := range []string{"cwd", "workspace", "workspace_path", "workspaceRoot", "working_directory", "dir"} {
+		if v, ok := payload[key]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+			if m, ok := v.(map[string]any); ok {
+				for _, subKey := range []string{"path", "root", "cwd", "dir"} {
+					if sv, ok := m[subKey].(string); ok && strings.TrimSpace(sv) != "" {
+						return strings.TrimSpace(sv)
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func shouldSkipContextInject(payload map[string]any, buddyDir string) bool {
+	if ws := extractHookWorkspace(payload); ws != "" {
+		return !worktree.SamePath(ws, buddyDir)
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		if worktree.IsStrictSubdir(cwd, buddyDir) {
+			return true
+		}
+	}
+	return false
 }

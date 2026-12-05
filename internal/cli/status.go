@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -148,10 +149,14 @@ func newStatusCmd() *cobra.Command {
 						if agent == "" {
 							agent = "agy"
 						}
+						wtSeg := ""
+						if loc := formatTaskLocation(tData); loc != "main" {
+							wtSeg = " | " + loc
+						}
 						if tData.Model != "" && tData.Model != agent {
-							lines = append(lines, fmt.Sprintf("• %s/%s [%s | %s | %s]: %s", pName, tSlug, agent, tData.Model, tData.Status, tData.LastSummary))
+							lines = append(lines, fmt.Sprintf("• %s/%s [%s | %s | %s%s]: %s", pName, tSlug, agent, tData.Model, tData.Status, wtSeg, tData.LastSummary))
 						} else {
-							lines = append(lines, fmt.Sprintf("• %s/%s [%s | %s]: %s", pName, tSlug, agent, tData.Status, tData.LastSummary))
+							lines = append(lines, fmt.Sprintf("• %s/%s [%s | %s%s]: %s", pName, tSlug, agent, tData.Status, wtSeg, tData.LastSummary))
 						}
 					}
 					for _, uw := range pData.UntrackedWindows {
@@ -168,8 +173,8 @@ func newStatusCmd() *cobra.Command {
 
 			// Table format
 			fmt.Printf("Host: %s | Engine: %s (source: %s)\n", res.HostInfo.Kind, res.EngineName, res.Source)
-			fmt.Printf("%-16s %-20s %-8s %-8s %-16s %s\n", "PROJECT", "TASK", "AGENT", "ENGINE", "STATUS", "SUMMARY")
-			fmt.Println(strings.Repeat("-", 80))
+			fmt.Printf("%-16s %-20s %-8s %-8s %-18s %-16s %s\n", "PROJECT", "TASK", "AGENT", "ENGINE", "LOCATION", "STATUS", "SUMMARY")
+			fmt.Println(strings.Repeat("-", 98))
 			for pName, pData := range projects {
 				if len(pData.Tasks) == 0 && len(pData.UntrackedWindows) == 0 {
 					projEng := res.EngineName
@@ -178,7 +183,7 @@ func newStatusCmd() *cobra.Command {
 							projEng = mapped
 						}
 					}
-					fmt.Printf("%-16s %-20s %-8s %-8s %-16s %s\n", pName, "(none)", "-", "-", "idle", engineDisplayName(projEng)+" session: "+pData.RexSessionID)
+					fmt.Printf("%-16s %-20s %-8s %-8s %-18s %-16s %s\n", pName, "(none)", "-", "-", "-", "idle", engineDisplayName(projEng)+" session: "+pData.RexSessionID)
 					continue
 				}
 				for tSlug, tData := range pData.Tasks {
@@ -190,11 +195,15 @@ func newStatusCmd() *cobra.Command {
 						agent = fmt.Sprintf("%s (%s)", agent, tData.Model)
 					}
 					eng := tData.GetEngine()
+					loc := formatTaskLocation(tData)
+					if len(loc) > 18 {
+						loc = loc[:15] + "..."
+					}
 					summary := tData.LastSummary
 					if len(summary) > 40 {
 						summary = summary[:40] + "..."
 					}
-					fmt.Printf("%-16s %-20s %-8s %-8s %-16s %s\n", pName, tSlug, agent, eng, tData.Status, summary)
+					fmt.Printf("%-16s %-20s %-8s %-8s %-18s %-16s %s\n", pName, tSlug, agent, eng, loc, tData.Status, summary)
 				}
 				for _, uw := range pData.UntrackedWindows {
 					summary := uw.Summary
@@ -207,7 +216,7 @@ func newStatusCmd() *cobra.Command {
 							uwEng = mapped
 						}
 					}
-					fmt.Printf("%-16s %-20s %-8s %-8s %-16s %s\n", pName, uw.Label, "user", uwEng, "untracked:"+uw.DetectedStatus, summary)
+					fmt.Printf("%-16s %-20s %-8s %-8s %-18s %-16s %s\n", pName, uw.Label, "user", uwEng, "main", "untracked:"+uw.DetectedStatus, summary)
 				}
 			}
 			return nil
@@ -222,4 +231,14 @@ func newStatusCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&allEngines, "all-engines", false, "Show state across all engines")
 
 	return cmd
+}
+
+func formatTaskLocation(t state.TaskState) string {
+	if t.WorktreePath != nil && strings.TrimSpace(*t.WorktreePath) != "" {
+		if t.Branch != nil && strings.TrimSpace(*t.Branch) != "" {
+			return "wt:" + strings.TrimSpace(*t.Branch)
+		}
+		return "wt:" + filepath.Base(*t.WorktreePath)
+	}
+	return "main"
 }

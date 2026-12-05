@@ -603,3 +603,47 @@ func TestT3Engine_ProbeStatus(t *testing.T) {
 		})
 	}
 }
+
+var _ WorktreeCapable = (*T3Engine)(nil)
+
+func TestT3Engine_Dispatch_PassesWorktreeBaseAndBranch_DiscoversPath(t *testing.T) {
+	mock := &mockT3Runner{
+		threadStartOut: &t3.ThreadStartOutput{
+			ThreadID:     "mcp:thread-wt",
+			ProjectID:    "proj-1",
+			RunID:        "run-wt",
+			WorktreePath: "/Users/me/.t3/worktrees/buddy/feat-wt",
+			Branch:       "buddy/feat-wt",
+		},
+	}
+	eng := NewT3EngineWithRunner(mock)
+	if eng.WorktreeCapability() != WorktreeNativeEngine {
+		t.Fatalf("WorktreeCapability() = %q, want %q", eng.WorktreeCapability(), WorktreeNativeEngine)
+	}
+
+	res, err := eng.Dispatch(context.Background(), DispatchRequest{
+		ProjectName: "buddy",
+		ProjectPath: "/tmp/buddy",
+		TaskSlug:    "feat-wt",
+		Prompt:      "Implement feature in T3 worktree",
+		Model:       "antigravity/gemini-3.8-flash-medium",
+		Worktree: &WorktreeSpec{
+			Enabled: true,
+			BaseRef: "origin/main",
+			Branch:  "buddy/feat-wt",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Dispatch failed: %v", err)
+	}
+	if len(mock.threadStartCalls) != 1 {
+		t.Fatalf("expected 1 ThreadStart call, got %d", len(mock.threadStartCalls))
+	}
+	gotOpts := mock.threadStartCalls[0]
+	if gotOpts.Worktree != "origin/main" || gotOpts.Branch != "buddy/feat-wt" {
+		t.Errorf("ThreadStartOptions = %+v, want Worktree=origin/main Branch=buddy/feat-wt", gotOpts)
+	}
+	if res.WorktreePath != "/Users/me/.t3/worktrees/buddy/feat-wt" || res.Cwd != "/Users/me/.t3/worktrees/buddy/feat-wt" || res.Branch != "buddy/feat-wt" || res.WorktreeOwner != "engine" {
+		t.Errorf("unexpected DispatchResult: %+v", res)
+	}
+}

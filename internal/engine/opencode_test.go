@@ -31,13 +31,22 @@ type mockOpenCodeClient struct {
 	permissions []opencode.PermissionRequest
 	forms       []opencode.FormRequest
 	sessions    []opencode.SessionInfo
+	projects    []opencode.Project
+
+	createWTReq    opencode.WorktreeCreateRequest
+	createWTOut    *opencode.WorktreeInfo
+	createWTErr    error
+	listWTOut      []opencode.WorktreeDirectory
+	removeWTReq    opencode.WorktreeRemoveRequest
+	removeWTErr    error
+	refreshProjID  string
 }
 
 func (m *mockOpenCodeClient) Info(ctx context.Context) (*opencode.ServerInfo, error) {
 	return &opencode.ServerInfo{Version: "2.3.0"}, nil
 }
 func (m *mockOpenCodeClient) ListProjects(ctx context.Context) ([]opencode.Project, error) {
-	return nil, nil
+	return m.projects, nil
 }
 func (m *mockOpenCodeClient) ListSessions(ctx context.Context, opts opencode.ListSessionsOptions) ([]opencode.SessionInfo, error) {
 	return m.sessions, nil
@@ -88,6 +97,24 @@ func (m *mockOpenCodeClient) ListForms(ctx context.Context, sessionID string) ([
 }
 func (m *mockOpenCodeClient) SubscribeEvents(ctx context.Context, types []string) (<-chan opencode.SSEEvent, error) {
 	return nil, nil
+}
+func (m *mockOpenCodeClient) CreateWorktree(ctx context.Context, req opencode.WorktreeCreateRequest) (*opencode.WorktreeInfo, error) {
+	m.createWTReq = req
+	if m.createWTErr != nil {
+		return nil, m.createWTErr
+	}
+	return m.createWTOut, nil
+}
+func (m *mockOpenCodeClient) ListWorktrees(ctx context.Context, projectID string) ([]opencode.WorktreeDirectory, error) {
+	return m.listWTOut, nil
+}
+func (m *mockOpenCodeClient) RemoveWorktree(ctx context.Context, req opencode.WorktreeRemoveRequest) error {
+	m.removeWTReq = req
+	return m.removeWTErr
+}
+func (m *mockOpenCodeClient) RefreshWorktrees(ctx context.Context, projectID string) error {
+	m.refreshProjID = projectID
+	return nil
 }
 
 func TestOpenCodeEngine_Dispatch(t *testing.T) {
@@ -370,5 +397,69 @@ func TestOpenCodeEngine_CaptureFormatting(t *testing.T) {
 	asstIdx := strings.Index(out, "[assistant]\nDone refactoring.")
 	if userIdx == -1 || asstIdx == -1 || userIdx > asstIdx {
 		t.Fatalf("expected chronological user -> assistant ordering in capture:\n%s", out)
+	}
+}
+
+var _ WorktreeCapable = (*OpenCodeEngine)(nil)
+
+func TestOpenCodeEngine_Dispatch_CallsNativeWorktreeAPIWithCustomDir(t *testing.T) {
+	projDir := t.TempDir()
+	wtDir := t.TempDir()
+
+	mock := &mockOpenCodeClient{
+		projects: []opencode.Project{
+			{ID: "proj_oc_1", Canonical: projDir},
+		},
+		createWTOut: &opencode.WorktreeInfo{Directory: wtDir},
+		createdSess: &opencode.SessionInfo{
+			ID:        "ses_wt_1",
+			ProjectID: "proj_oc_1",
+			Title:     "feat-wt",
+			Location:  &opencode.SessionLocation{Directory: wtDir},
+		},
+	}
+	eng := NewOpenCodeEngineWithClient(mock, OpenCodeEngineOptions{DefaultAgent: "build"})
+	if eng.WorktreeCapability() != WorktreeNativeCustom {
+		t.Fatalf("WorktreeCapability() = %q, want %q", eng.WorktreeCapability(), WorktreeNativeCustom)
+	}
+
+	res, err := eng.Dispatch(context.Background(), DispatchRequest{
+		ProjectName: "buddy",
+		ProjectPath: projDir,
+		TaskSlug:    "feat-wt",
+		Prompt:      "build feature in native opencode worktree",
+		Worktree: &WorktreeSpec{
+			Enabled: true,
+			Path:    wtDir,
+			Branch:  "buddy/feat-wt",
+			BaseRef: "main",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Dispatch failed: %v", err)
+	}
+	if mock.createWTReq.ProjectID != "proj_oc_1" || mock.createWTReq.Directory != wtDir || mock.createWTReq.Branch != "buddy/feat-wt" || mock.createWTReq.Name != "feat-wt" {
+		t.Errorf("unexpected CreateWorktree request: %+v", mock.createWTReq)
+	}
+	if mock.createReq.Location == nil || mock.createReq.Location.Directory != wtDir {
+		t.Errorf("expected CreateSession location directory %q, got %+v", wtDir, mock.createReq.Location)
+	}
+	if res.WorktreePath != wtDir || res.Cwd != wtDir || res.Branch != "buddy/feat-wt" || res.WorktreeOwner != "engine" {
+		t.Errorf("unexpected DispatchResult: %+v", res)
+	}
+
+	// Verify RemoveWorktree forwards forceRequired cleanly.
+	forceReq := true
+	mock.removeWTErr = &opencode.APIError{
+		StatusCode: 400,
+		Tag:        "WorktreeError",
+		Data: &struct {
+			Message       string `json:"message,omitempty"`
+			ForceRequired *bool  `json:"forceRequired,omitempty"`
+		}{Message: "dirty worktree", ForceRequired: &forceReq},
+	}
+	err = eng.RemoveWorktree(context.Background(), "proj_oc_1", projDir, wtDir, false)
+	if err == nil || !strings.Contains(err.Error(), "uncommitted") {
+		t.Errorf("expected uncommitted changes error on forceRequired, got: %v", err)
 	}
 }

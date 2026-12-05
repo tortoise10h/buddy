@@ -1,26 +1,25 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
-	"github.com/tortoise10h/buddy/internal/config"
-	"github.com/tortoise10h/buddy/internal/engine"
-	"github.com/tortoise10h/buddy/internal/project"
-	"github.com/tortoise10h/buddy/internal/state"
 )
 
 func newDispatchCmd() *cobra.Command {
 	var (
-		projectName string
-		taskSlug    string
-		prompt      string
-		agentName   string
-		modelName   string
-		engineName  string
-		force       bool
+		projectName  string
+		taskSlug     string
+		prompt       string
+		agentName    string
+		modelName    string
+		engineName   string
+		worktreeFlag string
+		noWorktree   bool
+		baseRef      string
+		branchName   string
+		force        bool
+		dryRun       bool
 	)
 
 	cmd := &cobra.Command{
@@ -34,124 +33,26 @@ func newDispatchCmd() *cobra.Command {
 				return fmt.Errorf("missing required --prompt (-m) argument")
 			}
 
-			cfg, err := config.LoadConfig()
-			if err != nil {
-				return err
-			}
-
-			// 1. Resolve engine
-			resEngine := engine.ResolveEngine(engineName, os.Getenv, cfg)
-			resEngine.WarnUnknownHost(os.Stderr)
-			engineName = resEngine.EngineName
-			eng, err := getEngine(engineName)
-			if err != nil {
-				return err
-			}
-
-			reconcileActiveIfStale(cmd.Context(), engineName, defaultSyncTTL)
-
-			st, err := state.LoadStateForEngine(engineName)
-			if err != nil {
-				return err
-			}
-
-			// 2. Resolve project
-			projName, projPath, err := project.ResolveProject(projectName, cfg, st)
-			if err != nil {
-				return err
-			}
-
-			// 3. Resolve task slug
-			slug := project.DeriveSlug(taskSlug, prompt, projName)
-
-			// 4. Candidate collision guard (unless --force is passed)
-			if !force {
-				if candidates := findCandidateCollisions(st, projName, slug, prompt); len(candidates) > 0 {
-					return formatCandidateCollisionError(projName, slug, candidates)
-				}
-			}
-
-			// 5. Resolve worker agent / model for target engine
-			resolved, err := resolveWorkerWithModel(engineName, agentName, modelName, cfg)
-			if err != nil {
-				return err
-			}
-
-			// 6. Dispatch via engine
-			res, err := eng.Dispatch(cmd.Context(), engine.DispatchRequest{
-				ProjectName: projName,
-				ProjectPath: projPath,
-				TaskSlug:    slug,
-				Prompt:      prompt,
-				Model:       resolved.Model,
-				AgentCmd:    resolved.AgentCmd,
+			out, err := executeTaskDispatch(cmd.Context(), dispatchFlowInput{
+				ProjectQuery: projectName,
+				TaskSlug:     taskSlug,
+				Prompt:       prompt,
+				AgentFlag:    agentName,
+				ModelFlag:    modelName,
+				EngineFlag:   engineName,
+				WorktreeFlag: worktreeFlag,
+				NoWorktree:   noWorktree,
+				BaseRef:      baseRef,
+				Branch:       branchName,
+				Force:        force,
+				DryRun:       dryRun,
+				StatusLabel:  "dispatched",
+				ErrOut:       cmd.ErrOrStderr(),
 			})
 			if err != nil {
 				return err
 			}
-
-			// 7. Atomically record in engine-specific state
-			preview := prompt
-			if len(preview) > 60 {
-				preview = preview[:60] + "..."
-			}
-
-			taskStatus := "running"
-			taskSummary := preview
-			if !res.PickedUp {
-				taskStatus = "waiting_for_input"
-				if res.PickupReason != "" {
-					taskSummary = res.PickupReason
-				}
-			}
-
-			var updatedState *state.State
-			err = state.MutateStateForEngine(engineName, func(s *state.State) error {
-				s.RecordTask(projName, projPath, res.SessionID, projName, state.TaskState{
-					TaskSlug:      slug,
-					Engine:        engineName,
-					WindowID:      res.WindowID,
-					WindowLabel:   slug,
-					AgentBlockID:  res.BlockID,
-					Agent:         resolved.AgentLabel,
-					Model:         resolved.Model,
-					Cwd:           projPath,
-					Status:        taskStatus,
-					Origin:        "buddy",
-					InitialPrompt: &prompt,
-					LastSummary:   taskSummary,
-				})
-				updatedState = s
-				return nil
-			})
-			if err != nil {
-				return fmt.Errorf("failed to record task in state: %w", err)
-			}
-
-			recWatch := computeRecommendedWatch(updatedState)
-			activeInProj := collectActiveTasksInProject(updatedState, projName)
-
-			resp := map[string]any{
-				"status":                  "dispatched",
-				"project":                 projName,
-				"task":                    slug,
-				"picked_up":               res.PickedUp,
-				"preview":                 preview,
-				"window_id":               res.WindowID,
-				"agent_block_id":          res.BlockID,
-				"agent":                   resolved.AgentLabel,
-				"active_tasks_in_project": activeInProj,
-				"recommended_watch":       recWatch,
-			}
-			if resolved.Model != "" {
-				resp["model"] = resolved.Model
-			}
-			if res.PickupReason != "" {
-				resp["pickup_reason"] = res.PickupReason
-			}
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			enc.SetIndent("", "  ")
-			return enc.Encode(resp)
+			return encodePrettyJSON(cmd.OutOrStdout(), out.Payload)
 		},
 	}
 
@@ -161,7 +62,13 @@ func newDispatchCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&agentName, "agent", "a", "", "Agent CLI to launch (agy, pi, opencode, etc.)")
 	cmd.Flags().StringVarP(&modelName, "model", "M", "", "Model override for the worker agent (e.g. gemini-4-neon-high or provider/model)")
 	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
+	cmd.Flags().StringVar(&worktreeFlag, "worktree", "", "Worktree routing mode: auto, always, or never (bare --worktree equals always)")
+	cmd.Flags().Lookup("worktree").NoOptDefVal = "always"
+	cmd.Flags().BoolVar(&noWorktree, "no-worktree", false, "Shorthand for --worktree=never (always run on main repo)")
+	cmd.Flags().StringVar(&baseRef, "base", "", "Base branch, tag, or commit when creating a worktree")
+	cmd.Flags().StringVar(&branchName, "branch", "", "Branch name for the new worktree (default: <branch_prefix><slug>)")
 	cmd.Flags().BoolVar(&force, "force", false, "Bypass candidate duplicate guard and start a new task tab")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview routing and worktree plan without mutating disk or spawning a worker")
 
 	return cmd
 }

@@ -365,6 +365,7 @@ func reconcileTerminalBackend(ctx context.Context, engineName string, tb backend
 					WindowID:       w.WindowID,
 					Label:          w.Label,
 					BlockID:        blockID,
+					Cwd:            w.Cwd,
 					DetectedStatus: detectedStatus,
 					Summary:        summary,
 				})
@@ -687,8 +688,8 @@ func reconcileOpenCodeWithEngine(ctx context.Context, eng *engine.OpenCodeEngine
 			probeResults[key] = taskProbeResult{probe: probe, ok: true}
 		}
 
-		if pData.ProjectPath != "" {
-			if sessions, listErr := eng.ListProjectSessions(ctx, pData.ProjectPath, 50); listErr == nil {
+		if pData.ProjectPath != "" || pData.RexSessionID != "" {
+			if sessions, listErr := eng.ListProjectSessionsForProject(ctx, pData.RexSessionID, pData.ProjectPath, 50); listErr == nil {
 				projectSessions[pName] = sessions
 				projectListed[pName] = true
 			}
@@ -784,10 +785,15 @@ func reconcileOpenCodeWithEngine(ctx context.Context, eng *engine.OpenCodeEngine
 						summary = summary[:237] + "..."
 					}
 
+					sessCwd := ""
+					if sess.Location != nil {
+						sessCwd = sess.Location.Directory
+					}
 					untracked = append(untracked, state.UntrackedWindow{
 						WindowID:       sess.ID,
 						Label:          label,
 						BlockID:        sess.ID,
+						Cwd:            sessCwd,
 						DetectedStatus: mapOpenCodeSessionSummaryStatus(sess, isActive),
 						Summary:        summary,
 					})

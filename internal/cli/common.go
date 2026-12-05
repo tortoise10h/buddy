@@ -415,6 +415,7 @@ type candidateCollision struct {
 	WindowID   string `json:"window_id,omitempty"`
 	Status     string `json:"status"`
 	Origin     string `json:"origin,omitempty"`
+	Location   string `json:"location,omitempty"` // "main" or "wt:<branch>"
 	Summary    string `json:"summary"`
 	ExactMatch bool   `json:"exact_match,omitempty"`
 }
@@ -562,6 +563,37 @@ func extractDomainTokens(slug, text, projectName string) map[string]bool {
 	return tokens
 }
 
+// extractPromptLead returns the concise leading objective text (first ~140 chars
+// of the leading non-empty line(s)) so long multi-section Scout briefs don't trigger
+// false-positive domain collisions on repo-wide vocabulary.
+func extractPromptLead(prompt string, maxChars int) string {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" || maxChars <= 0 {
+		return ""
+	}
+	var parts []string
+	total := 0
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(strings.TrimLeft(rawLine, "#*-•> \t"))
+		if line == "" {
+			if total > 0 {
+				break
+			}
+			continue
+		}
+		parts = append(parts, line)
+		total += len(line) + 1
+		if total >= maxChars {
+			break
+		}
+	}
+	lead := strings.Join(parts, " ")
+	if len(lead) > maxChars {
+		lead = lead[:maxChars]
+	}
+	return lead
+}
+
 // findCandidateCollisions checks open tracked tasks and untracked windows in projName
 // for an exact slug/label collision or meaningful domain-token overlap.
 func findCandidateCollisions(st *state.State, projName, newSlug, newPrompt string) []candidateCollision {
@@ -575,7 +607,7 @@ func findCandidateCollisions(st *state.State, projName, newSlug, newPrompt strin
 
 	newSlugLower := strings.ToLower(strings.TrimSpace(newSlug))
 	newSlugTokens := extractDomainTokens(newSlug, "", projName)
-	newAllTokens := extractDomainTokens(newSlug, newPrompt, projName)
+	newLeadTokens := extractDomainTokens(newSlug, extractPromptLead(newPrompt, 140), projName)
 
 	slugs := make([]string, 0, len(p.Tasks))
 	for s := range p.Tasks {
@@ -601,15 +633,28 @@ func findCandidateCollisions(st *state.State, projName, newSlug, newPrompt strin
 					sharedSlug++
 				}
 			}
-			sharedAll := 0
-			for tok := range newAllTokens {
-				if candAllTokens[tok] {
-					sharedAll++
+
+			candSlugInNewLead := 0
+			for tok := range candSlugTokens {
+				if newLeadTokens[tok] {
+					candSlugInNewLead++
 				}
 			}
-			// Trigger candidate match when slugs share a non-generic domain token,
-			// or when slug+summary share >= 2 domain tokens.
-			if sharedSlug >= 1 || sharedAll >= 2 {
+
+			sharedLead := 0
+			for tok := range newLeadTokens {
+				if candAllTokens[tok] {
+					sharedLead++
+				}
+			}
+
+			// Trigger candidate match when:
+			// 1. Slugs themselves share a non-generic domain token (e.g. auth-flow vs auth-login), OR
+			// 2. The new request's leading objective matches >=2 and >=50% of the existing task's slug tokens, OR
+			// 3. The leading objective and existing task summary share >=3 domain tokens.
+			if sharedSlug >= 1 ||
+				(len(candSlugTokens) > 0 && candSlugInNewLead >= 2 && candSlugInNewLead*2 >= len(candSlugTokens)) ||
+				sharedLead >= 3 {
 				overlap = true
 			}
 		}
@@ -621,6 +666,7 @@ func findCandidateCollisions(st *state.State, projName, newSlug, newPrompt strin
 				WindowID:   t.WindowID,
 				Status:     t.Status,
 				Origin:     t.Origin,
+				Location:   formatTaskLocation(t),
 				Summary:    cleanTaskSummary(t),
 				ExactMatch: exact,
 			})
@@ -668,6 +714,9 @@ func formatCandidateCollisionError(projName, requestedSlug string, candidates []
 			tag = fmt.Sprintf("untracked/%s, window=%s", c.Status, c.WindowID)
 		} else if c.Origin == "user" {
 			tag = fmt.Sprintf("%s, user-adopted", c.Status)
+		}
+		if c.Location != "" {
+			tag = fmt.Sprintf("%s, %s", tag, c.Location)
 		}
 		fmt.Fprintf(&b, "  • %s/%s [%s]: %s\n", projName, c.Slug, tag, c.Summary)
 	}

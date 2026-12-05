@@ -23,6 +23,7 @@ type WindowInfo struct {
 	WindowID  string   `json:"window_id"`
 	Label     string   `json:"label"`
 	SessionID string   `json:"session_id"`
+	Cwd       string   `json:"cwd,omitempty"`
 	BlockIDs  []string `json:"block_ids,omitempty"`
 }
 
