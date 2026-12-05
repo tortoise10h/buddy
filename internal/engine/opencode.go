@@ -11,6 +11,7 @@ import (
 
 	"github.com/tortoise10h/buddy/internal/backend"
 	"github.com/tortoise10h/buddy/internal/backend/opencode"
+	"github.com/tortoise10h/buddy/internal/worktree"
 )
 
 // OpenCodeEngineOptions configures an OpenCodeEngine.
@@ -55,8 +56,8 @@ func (e *OpenCodeEngine) Name() string {
 	return "opencode"
 }
 
-// Dispatch creates a session scoped to req.ProjectPath on the shared local OpenCode server
-// and enqueues req.Prompt asynchronously. The session immediately appears in OpenCode Desktop.
+// Dispatch creates a session scoped to req.ProjectPath (or an isolated worktree) on the shared
+// local OpenCode server and enqueues req.Prompt asynchronously. The session immediately appears in OpenCode Desktop.
 func (e *OpenCodeEngine) Dispatch(ctx context.Context, req DispatchRequest) (*DispatchResult, error) {
 	if strings.TrimSpace(req.ProjectPath) == "" {
 		return nil, fmt.Errorf("opencode dispatch: project path is required")
@@ -64,13 +65,78 @@ func (e *OpenCodeEngine) Dispatch(ctx context.Context, req DispatchRequest) (*Di
 
 	agent, modelRef := e.resolveAgentAndModel(req.Agent, req.Model, req.AgentCmd)
 
+	effectiveCwd := req.EffectiveCwd()
+	var (
+		wtPath        string
+		branch        string
+		wtOwner       string
+		needsRefresh  bool
+	)
+
+	if req.Worktree != nil && req.Worktree.Enabled {
+		branch = req.Worktree.Branch
+		if req.Worktree.Created {
+			wtPath = effectiveCwd
+			wtOwner = "buddy"
+		} else {
+			projectID := e.findProjectID(ctx, req.ProjectPath)
+			if projectID != "" {
+				wtInfo, wtErr := e.client.CreateWorktree(ctx, opencode.WorktreeCreateRequest{
+					ProjectID: projectID,
+					From:      req.ProjectPath,
+					Branch:    req.Worktree.Branch,
+					Directory: req.Worktree.Path,
+					Name:      req.TaskSlug,
+				})
+				if wtErr == nil && wtInfo != nil && strings.TrimSpace(wtInfo.Directory) != "" {
+					wtPath = wtInfo.Directory
+					effectiveCwd = wtPath
+					wtOwner = "engine"
+				} else if wtErr != nil {
+					// Fall back to Buddy-managed worktree only if OpenCode reports project/worktree unsupported;
+					// otherwise surface explicit API errors when target path is empty.
+					created, cErr := worktree.Create(ctx, worktree.CreateOptions{
+						MainRepoPath: req.ProjectPath,
+						TargetPath:   req.Worktree.Path,
+						Branch:       req.Worktree.Branch,
+						BaseRef:      req.Worktree.BaseRef,
+					})
+					if cErr != nil {
+						return nil, fmt.Errorf("opencode create worktree failed (%v) and fallback failed: %w", wtErr, cErr)
+					}
+					wtPath = created.Path
+					branch = created.Branch
+					effectiveCwd = wtPath
+					wtOwner = "buddy"
+					needsRefresh = true
+				}
+			} else {
+				// Project not registered in OpenCode yet: create via Buddy and refresh after session creation.
+				created, cErr := worktree.Create(ctx, worktree.CreateOptions{
+					MainRepoPath: req.ProjectPath,
+					TargetPath:   req.Worktree.Path,
+					Branch:       req.Worktree.Branch,
+					BaseRef:      req.Worktree.BaseRef,
+				})
+				if cErr != nil {
+					return nil, fmt.Errorf("opencode worktree create: %w", cErr)
+				}
+				wtPath = created.Path
+				branch = created.Branch
+				effectiveCwd = wtPath
+				wtOwner = "buddy"
+				needsRefresh = true
+			}
+		}
+	}
+
 	title := strings.TrimSpace(req.TaskSlug)
 	createReq := opencode.CreateSessionRequest{
 		Title: title,
 		Agent: agent,
 		Model: modelRef,
 		Location: &opencode.SessionLocation{
-			Directory: req.ProjectPath,
+			Directory: effectiveCwd,
 		},
 	}
 
@@ -82,21 +148,75 @@ func (e *OpenCodeEngine) Dispatch(ctx context.Context, req DispatchRequest) (*Di
 		return nil, fmt.Errorf("opencode create session: empty session ID returned")
 	}
 
+	if needsRefresh && sess.ProjectID != "" {
+		_ = e.client.RefreshWorktrees(ctx, sess.ProjectID)
+	}
+
 	if strings.TrimSpace(req.Prompt) != "" {
 		if err := e.client.Prompt(ctx, sess.ID, opencode.PromptRequest{Text: req.Prompt, Model: modelRef}); err != nil {
 			return nil, fmt.Errorf("opencode prompt session %s: %w", sess.ID, err)
 		}
 	}
 
-	return &DispatchResult{
-		SessionID: sess.ProjectID,
-		WindowID:  sess.ID,
-		BlockID:   sess.ID,
-		PickedUp:  true,
+	res := &DispatchResult{
+		SessionID:     sess.ProjectID,
+		WindowID:      sess.ID,
+		BlockID:       sess.ID,
+		Cwd:           effectiveCwd,
+		WorktreePath:  wtPath,
+		Branch:        branch,
+		WorktreeOwner: wtOwner,
+		PickedUp:      true,
 		Extra: map[string]any{
 			"backend": "opencode",
 		},
-	}, nil
+	}
+	return res, nil
+}
+
+func (e *OpenCodeEngine) findProjectID(ctx context.Context, projectPath string) string {
+	projects, err := e.client.ListProjects(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, p := range projects {
+		if p.Canonical != "" && worktree.SamePath(p.Canonical, projectPath) {
+			return p.ID
+		}
+	}
+	return ""
+}
+
+func (e *OpenCodeEngine) WorktreeCapability() WorktreeCapability {
+	return WorktreeNativeCustom
+}
+
+func (e *OpenCodeEngine) RemoveWorktree(ctx context.Context, sessionID, projectPath, worktreePath string, force bool) error {
+	projectID := strings.TrimSpace(sessionID)
+	if projectID == "" {
+		projectID = e.findProjectID(ctx, projectPath)
+	}
+	if projectID == "" {
+		_, err := worktree.Remove(ctx, worktree.RemoveOptions{
+			MainRepoPath: projectPath,
+			WorktreePath: worktreePath,
+			Force:        force,
+		})
+		return err
+	}
+	err := e.client.RemoveWorktree(ctx, opencode.WorktreeRemoveRequest{
+		ProjectID: projectID,
+		Directory: worktreePath,
+		Force:     force,
+	})
+	if err != nil {
+		var apiErr *opencode.APIError
+		if errors.As(err, &apiErr) && apiErr.IsForceRequired() {
+			return fmt.Errorf("worktree %q has uncommitted changes (%s); commit/stash them or re-run with --force", worktreePath, apiErr.Error())
+		}
+		return err
+	}
+	return nil
 }
 
 // Send delivers a follow-up prompt to an existing OpenCode session, or interrupts it on ctrl-c/esc.
@@ -189,15 +309,37 @@ func (e *OpenCodeEngine) GetActiveSessions(ctx context.Context) (map[string]open
 
 // ListProjectSessions lists non-archived sessions scoped to a project directory.
 func (e *OpenCodeEngine) ListProjectSessions(ctx context.Context, projectPath string, limit int) ([]opencode.SessionInfo, error) {
-	if strings.TrimSpace(projectPath) == "" {
-		return nil, fmt.Errorf("opencode list project sessions: project path is required")
+	return e.ListProjectSessionsForProject(ctx, "", projectPath, limit)
+}
+
+// ListProjectSessionsForProject lists non-archived sessions across a project (including
+// worktrees) by querying projectID when available, falling back to directory scoping.
+func (e *OpenCodeEngine) ListProjectSessionsForProject(ctx context.Context, projectID, projectPath string, limit int) ([]opencode.SessionInfo, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" && strings.TrimSpace(projectPath) != "" {
+		pid = e.findProjectID(ctx, projectPath)
 	}
 	archived := false
+	if pid != "" {
+		return e.client.ListSessions(ctx, opencode.ListSessionsOptions{
+			Project:  pid,
+			Archived: &archived,
+			Limit:    limit,
+		})
+	}
+	if strings.TrimSpace(projectPath) == "" {
+		return nil, fmt.Errorf("opencode list project sessions: project path or project ID is required")
+	}
 	return e.client.ListSessions(ctx, opencode.ListSessionsOptions{
 		Directory: projectPath,
 		Archived:  &archived,
 		Limit:     limit,
 	})
+}
+
+// GetSessionInfo fetches metadata (including location directory) for a session.
+func (e *OpenCodeEngine) GetSessionInfo(ctx context.Context, sessionID string) (*opencode.SessionInfo, error) {
+	return e.client.GetSession(ctx, sessionID)
 }
 
 // ProbeStatus queries the shared OpenCode server and maps live session state into

@@ -39,11 +39,26 @@ type EngineConfig struct {
 	FocusDesktop     *bool  `json:"focus_desktop,omitempty"`
 }
 
+// WorktreeConfig holds settings for Buddy's git worktree routing, layout, setup, and port allocation.
+type WorktreeConfig struct {
+	Mode         string   `json:"mode,omitempty"`          // "auto" (default), "always", "never"
+	Root         string   `json:"root,omitempty"`          // "" defaults to ~/.buddy/worktree (<project>/<worktree>)
+	BranchPrefix string   `json:"branch_prefix,omitempty"` // default "buddy/"
+	DefaultBase  string   `json:"default_base,omitempty"`  // optional override base ref
+	PortBase     int      `json:"port_base,omitempty"`     // default 3000
+	PortStep     int      `json:"port_step,omitempty"`     // default 10
+	CopyEnv      []string `json:"copy_env,omitempty"`      // default [".env", ".env.local"]
+	IgnoreEnv    []string `json:"ignore_env,omitempty"`    // default [".env.production", ".env.prod"]
+	APFSClone    *bool    `json:"apfs_clone,omitempty"`    // default true
+	AutoSetup    *bool    `json:"auto_setup,omitempty"`    // default true
+}
+
 type Config struct {
 	Version              int                     `json:"version"`
 	DefaultEngine        string                  `json:"default_engine,omitempty"`
 	ProjectsRoots        []string                `json:"projects_roots"`
 	UseWorktreeByDefault bool                    `json:"use_worktree_by_default"`
+	Worktree             WorktreeConfig          `json:"worktree,omitempty"`
 	Notifications        map[string]any          `json:"notifications"`
 	Engines              map[string]EngineConfig `json:"engines"`
 	Agents               map[string]AgentConfig  `json:"agents"`
@@ -62,6 +77,18 @@ func DefaultConfig() *Config {
 		DefaultEngine:        "rex",
 		ProjectsRoots:        []string{defaultProjectRoot},
 		UseWorktreeByDefault: false,
+		Worktree: WorktreeConfig{
+			Mode:         "auto",
+			Root:         "",
+			BranchPrefix: "buddy/",
+			DefaultBase:  "",
+			PortBase:     3000,
+			PortStep:     10,
+			CopyEnv:      []string{".env", ".env.local"},
+			IgnoreEnv:    []string{".env.production", ".env.prod"},
+			APFSClone:    boolPtr(true),
+			AutoSetup:    boolPtr(true),
+		},
 		Notifications: map[string]any{
 			"desktop_enabled":          false,
 			"sound":                    "Glass",
@@ -203,6 +230,48 @@ func SaveConfig(cfg *Config) error {
 	}
 
 	return os.Rename(tmpPath, GetConfigPath())
+}
+
+// GetWorktreeConfig returns resolved worktree settings with safe defaults.
+func (c *Config) GetWorktreeConfig() WorktreeConfig {
+	def := DefaultConfig().Worktree
+	if c == nil {
+		return def
+	}
+	wt := c.Worktree
+	wt.Mode = strings.ToLower(strings.TrimSpace(wt.Mode))
+	if wt.Mode == "" {
+		if c.UseWorktreeByDefault {
+			wt.Mode = "always"
+		} else {
+			wt.Mode = def.Mode
+		}
+	} else if wt.Mode == "auto" && c.UseWorktreeByDefault {
+		// Honor legacy use_worktree_by_default=true when mode wasn't explicitly set to "never".
+		wt.Mode = "always"
+	}
+	if strings.TrimSpace(wt.BranchPrefix) == "" {
+		wt.BranchPrefix = def.BranchPrefix
+	}
+	if wt.PortBase <= 0 {
+		wt.PortBase = def.PortBase
+	}
+	if wt.PortStep <= 0 {
+		wt.PortStep = def.PortStep
+	}
+	if len(wt.CopyEnv) == 0 {
+		wt.CopyEnv = cloneStrings(def.CopyEnv)
+	}
+	if len(wt.IgnoreEnv) == 0 {
+		wt.IgnoreEnv = cloneStrings(def.IgnoreEnv)
+	}
+	if wt.APFSClone == nil {
+		wt.APFSClone = boolPtr(true)
+	}
+	if wt.AutoSetup == nil {
+		wt.AutoSetup = boolPtr(true)
+	}
+	return wt
 }
 
 // GetEngineConfig returns the configuration block for the given engine name.

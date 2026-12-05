@@ -19,15 +19,24 @@ Before calling `buddy-ctl dispatch`, compare the user's request against open tra
 | Confidence Tier | Criteria | Required Action |
 | :--- | :--- | :--- |
 | **Tier 1: High Confidence (`>= 90%`)** | Same project, same feature/bug, clearly the same intention (e.g. answering a worker's question, requesting a follow-up tweak on the exact feature). | **Reuse Tab**: Run `buddy-ctl send -p <proj> -t <slug> --text "<message>"` (untracked tabs are Tier 2 unless the user explicitly named that tab, in which case run `buddy-ctl task adopt -p <proj> -w <window>` first). |
-| **Tier 2: Uncertain / Related (`30% – 89%`)** | Same project and overlapping domain tokens, or an open task is `waiting_for_input` / `ready_for_demo` on a related area, but you are not 100% certain whether the user wants to continue that tab or start fresh. | **STOP & Ask User**: List the candidate `slug`, `status`, and 1-line `summary`. Ask: *"Task `<proj>/<slug>` (`<status>`: `<summary>`) is already open. Should I continue in that tab or start a new tab?"* |
-| **Tier 3: Distinct (`< 30%`)** | Clearly a different feature, bug, or subsystem. | **Dispatch New Tab**: Run `buddy-ctl dispatch -p <proj> -t <slug> -m "<prompt>"`. |
+| **Tier 2: Uncertain / Related (`30% – 89%`)** | Genuine intent ambiguity: you suspect the user may be trying to continue or modify an existing open task (same feature/bug, uncertain whether to `send` vs. start fresh). | **STOP & Ask User**: List the candidate `slug`, `status`, and 1-line `summary`. Ask: *"Task `<proj>/<slug>` (`<status>`: `<summary>`) is already open. Should I continue in that tab or start a new tab?"* |
+| **Tier 3: Distinct (`< 30%`)** | Different feature, bug, or subsystem (even if other tasks are running in the same repo or main has uncommitted changes on another branch). | **Dispatch Immediately**: Run `buddy-ctl dispatch -p <proj> -t <slug> -m "<prompt>"`. Do **NOT** ask first—`--worktree=auto` (default) runs on main when idle & clean, or automatically isolates into a new git worktree when main is busy or dirty. |
+
+### Automatic Main Repo vs. Worktree Routing
+`buddy-ctl dispatch`, `buddy-ctl task start`, and `buddy-ctl batch` default to `--worktree=auto` (configurable via `worktree.mode` in `~/.buddy/config.json`):
+- **Clean & idle main repo** (no active task occupying main in the active engine AND no uncommitted changes / in-progress git op) -> runs directly on the **main repo**.
+- **Busy or dirty main repo** (active task occupying main OR uncommitted git changes / in-progress merge/rebase) -> automatically creates an isolated git worktree so unrelated tasks run concurrently without clobbering each other:
+  - **`rex` / `herdr`**: Buddy-managed git worktree at `~/.buddy/worktree/<project>/<worktree>` (with `.env` seeding, APFS `clonefile` dependency acceleration on macOS, and race-free dev-server port allocation).
+  - **`opencode`**: Native OpenCode v2 `/api/worktree` at `~/.buddy/worktree/<project>/<worktree>`.
+  - **`t3`**: Native `t3 thread start --worktree <base> --branch <branch>` (path discovered automatically).
+- **Overrides**: Pass `--worktree` (or `--worktree=always`) to force a worktree, `--no-worktree` (or `--worktree=never`) to force the main repo, `--base <ref>` / `--branch <name>` to override git refs, or `--dry-run` to preview the routing plan.
 
 ### Handling the CLI Candidate Duplicate Guard
-`buddy-ctl dispatch` and `buddy-ctl task start` enforce this rule automatically as an implementation-dispatch guard (not a scouting cap). If a live task or untracked window in the same project matches the requested `--task` slug or shares domain tokens, the CLI exits with an error listing the candidate(s):
+`buddy-ctl dispatch` and `buddy-ctl task start` enforce this rule automatically as an implementation-dispatch guard (not a scouting cap). If a live task or untracked window in the same project matches the requested `--task` slug or shares domain tokens, the CLI exits with an error listing the candidate(s) and their location (`main` or `wt:<branch>`):
 - **Do NOT blindly re-run with `--force`.**
 - If the match is Tier 1 (unambiguous same task), use `buddy-ctl send`.
 - If the match is Tier 2 (uncertain), present the candidate list to the user and ask.
-- If another implementation session is already running in the same repo and you intend to spawn a new implementing session, **STOP and ASK** the user whether to implement concurrently in the same repo or in a separate isolated git worktree (via harness subagent worktree isolation); enforce **one writer per cwd/worktree**.
+- If the request is Tier 3 (clearly distinct), `buddy-ctl dispatch` auto-isolates into a new git worktree whenever main is occupied or dirty—enforcing **one writer per cwd/worktree** without blocking concurrent work.
 - Only pass `--force` (`buddy-ctl dispatch -p <proj> -t <slug> -m "<prompt>" --force`) after the user explicitly confirms in the current conversation that they want a separate tab.
 
 ---
@@ -104,7 +113,7 @@ Every `dispatch`, `send`, and `batch` JSON response includes a computed `recomme
 
 ### 1. Dispatch & Pickup Verification (`picked_up` & `pickup_reason`)
 ```sh
-buddy-ctl dispatch --project <proj> --prompt "<prompt>" [--task <slug>] [--agent agy|pi|opencode] [--model <model>] [--engine rex|herdr|t3|opencode] [--force]
+buddy-ctl dispatch --project <proj> --prompt "<prompt>" [--task <slug>] [--agent agy|pi|opencode] [--model <model>] [--engine rex|herdr|t3|opencode] [--worktree[=auto|always|never]] [--no-worktree] [--base <ref>] [--branch <name>] [--dry-run] [--force]
 ```
 - Omitting `--model` (and `BUDDY_MODEL`) leaves worker commands untouched so each CLI/engine uses its own configured or last-used default model.
 - Use `buddy-ctl models [--agent <name>] [--engine <eng>] [--query <q>]` to inspect available models before passing `--model`.
@@ -138,19 +147,26 @@ invoke_subagent(
 )
 ```
 
-### 4. Presenting a Demo (`demo`) & Cleanup (`task close` -> `task clean`)
-- **Focus tab & open dev server split**:
+### 4. Presenting a Demo (`demo`) & Cleanup (`task close` -> `task clean` / `worktree`)
+- **Focus tab & open dev server split** (automatically uses the task's worktree `cwd` and allocated `PORT`/`VITE_PORT` env vars when isolated):
   ```sh
   buddy-ctl demo --project <proj> --task <slug> [--cmd "npm run dev"] [--focus-only]
   ```
-- **Close and clean completed task** (never hand-edit `~/.buddy/state/<engine>.json`):
+- **Close and clean completed task** (never hand-edit `~/.buddy/state/<engine>.json`; keeps worktrees on disk by default unless `--remove-worktree` is passed):
   ```sh
-  buddy-ctl task close --project <proj> --task <slug>
-  buddy-ctl task clean --project <proj> --task <slug> --reason "merged and verified"
+  buddy-ctl task close --project <proj> --task <slug> [--remove-worktree] [--delete-branch]
+  buddy-ctl task clean --project <proj> --task <slug> --reason "merged and verified" [--remove-worktree] [--delete-branch]
   # Or in one step:
-  buddy-ctl task clean --project <proj> --task <slug> --close --reason "merged and verified"
+  buddy-ctl task clean --project <proj> --task <slug> --close --remove-worktree --reason "merged and verified"
   ```
-- **`--force` Consent Rule**: **NEVER** pass `--force` on your own initiative. `--force` is reserved for orphaned/stale entries (e.g., unreachable backend or already-gone tab/thread) and **requires explicit user agreement in the current conversation**. Always ask the user before passing `--force`.
+- **Manage worktrees directly**:
+  ```sh
+  buddy-ctl worktree list [-p <proj>] [--format json|table]
+  buddy-ctl worktree setup -p <proj> -t <slug> [--rerun]
+  buddy-ctl worktree remove -p <proj> -t <slug> [--delete-branch] [--force] [--dry-run]
+  buddy-ctl worktree prune [-p <proj>] [--dry-run]
+  ```
+- **`--force` Consent Rule**: **NEVER** pass `--force` on your own initiative (for `task clean`, `worktree remove`, or `dispatch`). `--force` **requires explicit user agreement in the current conversation**. Always ask the user before passing `--force`.
 - **Inspect past cleaned tasks**:
   ```sh
   buddy-ctl task history [--project <proj>] [--task <slug>] [--since 7d] [--limit 20] [--json]
@@ -163,27 +179,27 @@ invoke_subagent(
 Delegate investigatory dispatches (requiring repo reads, `git` checks, or multi-tab disambiguation) to a background **`Buddy Scout`** subagent so the main thread stays responsive and free of codebase read noise.
 
 > [!NOTE]
-> **Verified Phase 1 CLI Surface**: `--prompt-file`, `--text-file`, `--plan-first`, `--worktree`, and `buddy-ctl triage` do **not** exist yet. Always pass briefs via `-m "$(cat '<brief_path>')"` on `dispatch` and `--text "$(cat '<brief_path>')"` on `send`.
+> **Verified CLI Surface**: `--prompt-file`, `--text-file`, `--plan-first`, and `buddy-ctl triage` do **not** exist. Always pass briefs via `-m "$(cat '<brief_path>')"` on `dispatch` and `--text "$(cat '<brief_path>')"` on `send`. `--worktree` (`auto|always|never`), `--no-worktree`, `--base`, `--branch`, and `buddy-ctl worktree` ARE supported natively.
 
 ### 1. Trigger, Concurrency & Invocation
 - **Trigger**: See the Execution Routing Rule in `templates/orchestrator-AGENTS.md` (anything needing repo reading, `git` inspection, or multi-tab disambiguation before a brief).
-- **Concurrency & Implementation Conflict Guard**:
+- **Concurrency & Automatic Worktree Isolation**:
   - **Scouting (No Cap)**: Read-only scouting (codebase recon, `git` inspection, multi-tab disambiguation, brief authoring) has **no per-project concurrency cap**. Any number of `Buddy Scout` subagents may run concurrently on the same project to investigate different problems. Do **not** queue or serialize Scouts.
-  - **Implementation Conflict Guard (One Writer per cwd/worktree)**: The concurrency guard applies **only to implementation**. If a Scout intends to spawn a new agent session that **implements a change** in a repo where another implementation session is already running, the Scout must **STOP and return `status: needs_decision`** so Buddy asks the user to choose: **(a)** implement concurrently in the same repo, or **(b)** implement in a separate isolated git worktree (via harness subagent worktree isolation; `buddy-ctl` has no `--worktree` flag). Never decide on behalf of the user, never silently pass `--force`, and never start a second writer in the same cwd/worktree.
-  - **Secondary Net**: `buddy-ctl dispatch`/`task start` enforce `findCandidateCollisions` and `.state.lock` as a secondary net guarding **implementation dispatch** collisions—not scouting.
+  - **Implementation Isolation (Worktree-First Autonomy — Less Asking)**: For **Tier 3 (distinct feature/bug)** requests, **just dispatch immediately** via `buddy-ctl dispatch`! **NEVER** stop on `needs_decision` merely because another task is already running in the same project (on main or in another worktree) OR because the main repo is dirty / on a feature branch—those are the exact cases `--worktree=auto` handles automatically by creating a fresh isolated git worktree (`~/.buddy/worktree/<project>/<worktree>`, or engine-native worktree). Stop on `status: needs_decision` **ONLY** on genuine **Tier 2** same-feature ambiguity (uncertain whether to continue an existing tab vs. start fresh) or an explicit `--no-worktree` conflict. Never silently pass `--force`.
+  - **Secondary Net**: `buddy-ctl dispatch`/`task start` enforce `findCandidateCollisions`, per-repo routing flock, and `.state.lock` automatically.
 - **Subagent Capability & Prompt Template**: Spawn a **write + shell-capable** subagent using your harness's subagent tool with role `"Buddy Scout: <project>"` (e.g., `TypeName="self"` or `define_subagent` with `EnableWriteTools=true`, `EnableSubagentTools=false` in Antigravity; T3 `delegate_task` write/shell role is `UNVERIFIED`—never use a read-only `research` role):
   ```text
   You are Buddy Scout for project '<project>' (proposed slug: '<slug>').
   User request: <user_request>
 
-  Contract (return ONLY the YAML report: 11 required + up to 3 optional lines: pickup_reason, candidates, open_questions):
+  Contract (return ONLY the YAML report: 11 required + up to 5 optional lines: worktree_path, branch, pickup_reason, candidates, open_questions):
   1. Run `buddy-ctl status --sync` (and `buddy-ctl projects` / `buddy-ctl projects roots` if project is unknown).
   2. Inspect repo read-only (`git status --short`, `git branch --show-current`, relevant files, target AGENTS.md). NEVER run `git checkout`/`stash`/`reset` or edit/write/delete any repo file.
-  3. Apply 3-Tier triage (untracked_windows are always Tier 2 unless user explicitly named that tab) and check for active implementation conflicts: if you intend to spawn a new implementing session while another implementation session is already running in the same repo/cwd, STOP and return `status: needs_decision` (enforce one writer per cwd/worktree; let the user choose concurrent in same repo vs. isolated git worktree). NEVER pass `--force` to `dispatch`, `task start`, or `task clean`.
+  3. Apply 3-Tier triage (untracked_windows are always Tier 2 unless user explicitly named that tab). NEVER pass `--force` to `dispatch`, `task start`, `task clean`, or `worktree remove`.
   4. Write brief to `~/.buddy/briefs/<YYYYMMDD-HHMMSS>-<project>-<slug>.md` (even on Tier 2 needs_decision).
   5. Tier 1 (>=90% tracked): `buddy-ctl send -p "<project>" -t "<slug>" --text "$(cat '<brief_path>')"`.
-     Tier 2 (30-89%, untracked, dirty conflict, active implementation in same repo, or collision): STOP and return `status: needs_decision`.
-     Tier 3 (<30%, no active implementation conflict in same repo/cwd): `buddy-ctl dispatch -p "<project>" -t "<slug>" -m "$(cat '<brief_path>')" [--model <chosen>]` (pass `--model` only if the user explicitly requested one; otherwise omit to use the worker's default model). If `picked_up: false`, run modal recovery (max 2 attempts).
+     Tier 2 (30-89% genuine same-feature ambiguity, untracked tab matching this feature, or CLI collision): STOP and return `status: needs_decision`.
+     Tier 3 (<30%, distinct feature/bug): DISPATCH IMMEDIATELY via `buddy-ctl dispatch -p "<project>" -t "<slug>" -m "$(cat '<brief_path>')" [--model <chosen>]`—do NOT stop/ask just because another task is running in this repo or main is dirty/on another branch (`--worktree=auto` handles isolation automatically; pass `--model` only if user explicitly requested one). If `picked_up: false`, run modal recovery (max 2 attempts).
   6. NEVER run `buddy-ctl watch` or spawn a Watchdog; copy `recommended_watch` verbatim from CLI JSON.
   7. Return ONLY the structured YAML report (no file contents, diffs, or prose).
   ```
@@ -193,8 +209,8 @@ Delegate investigatory dispatches (requiring repo reads, `git` checks, or multi-
 - **Read-Only Repo**: Run `buddy-ctl status --sync`, `git status --short`, and `git branch --show-current`; read relevant files and target `AGENTS.md`/`CLAUDE.md`. Never mutate git state or repo files.
 - **3-Tier Triage (No `--force`)**:
   - **Tier 1 (`>=90%`, unambiguous tracked task)**: Write brief, run `buddy-ctl send -p "<p>" -t "<slug>" --text "$(cat '<brief>')"`, return `status: reused` + verbatim `recommended_watch`.
-  - **Tier 2 (`30-89%`, any `untracked_windows` unless user named that tab, dirty conflict, active implementation in the same repo when spawning a new implementing session, or CLI collision)**: Still write the brief, **stop without `--force` or `send`**, and return `status: needs_decision` with `candidates` (`{slug, kind, window_id, status, summary, why_uncertain}`). Never start a second writer in the same cwd/worktree without user confirmation.
-  - **Tier 3 (`<30%`, distinct and no conflicting active implementation in the same repo/cwd)**: Write brief and run `buddy-ctl dispatch -p "<p>" -t "<slug>" -m "$(cat '<brief>')"`.
+  - **Tier 2 (`30-89%`, genuine same-feature ambiguity, untracked tab matching the same feature, or CLI collision)**: Still write the brief, **stop without `--force` or `send`**, and return `status: needs_decision` with `candidates` (`{slug, kind, window_id, status, summary, why_uncertain}`).
+  - **Tier 3 (`<30%`, distinct feature/bug)**: Write brief and **dispatch immediately** via `buddy-ctl dispatch -p "<p>" -t "<slug>" -m "$(cat '<brief>')"`. Never stop to ask just because other tasks are running or main has dirty changes on another branch—`--worktree=auto` isolates the new worker automatically.
 - **Brief Path, Retention & Quality**: Save to `~/.buddy/briefs/<YYYYMMDD-HHMMSS>-<project>-<slug>.md` (the **only** authorized write path; retained for audit/Tier 2 reuse, may be pruned by age/count later; never include secrets/tokens). Every brief must specify: **(1)** 1–2 sentence objective + non-goals, **(2)** verified file paths/patterns, **(3)** target `AGENTS.md` constraints, **(4)** explicit planning instructions if plan-first is wanted (no `--plan-first`), **(5)** exact verification commands + concise summary/question reporting.
 
 ### 3. Pickup Verification & Modal Recovery
@@ -230,13 +246,13 @@ next_action: "<1-line instruction for parent/user>"
 | **1. `dispatch` fails** | Never pass `--force`. Save `brief_path`; return `status: failed` + CLI error. | Report error in 1–2 lines, keep `brief_path` for retry; arm nothing. |
 | **2. `picked_up: false` after recovery** | Leave tab open; return `status: pickup_failed`, `picked_up: false`, `window_id`, `pickup_reason`. | Report honestly (no pickup, not running); arm nothing; ask to retry `send`, `focus`, or `task close`. |
 | **3. Immediate `waiting_for_input`** | Note question in `open_questions` if captured. | Surface question immediately, or newly armed Watchdog catches it within 5s. |
-| **4. Dirty repo / wrong branch** | Read-only `git` check only. Warn worker if disjoint, else `needs_decision`. | Surface `git` state from `open_questions`; ask to proceed, switch branch, or isolate. |
+| **4. Dirty repo / wrong branch** | Read-only `git` check only. For any distinct feature (Tier 3), **dispatch immediately**—`--worktree=auto` automatically isolates in a new worktree without touching main. Only return `needs_decision` if `--no-worktree` was requested or dirty edits are part of the exact same feature (Tier 2). | Report the auto-created worktree branch and arm Watchdog (or surface `open_questions` if `needs_decision`). |
 | **5. Unknown project** | Check `buddy-ctl projects` and `projects roots`; never guess. Return `failed`. | Report missing project + close matches; ask for path or `projects add-root <path>`. |
 | **6. User cancels mid-Scout** | N/A (runs in background). | Cancel Scout via harness subagent manager (e.g. `manage_subagents` kill in `agy`, if available), or `send`/`task close` if already dispatched. |
-| **7. Active implementation in same repo** | Do **not** start a second writer or pass `--force`. Save `brief_path`; return `status: needs_decision` listing running implementation session(s) in `candidates`. | Ask the user to choose: **(a)** implement concurrently in the same repo, or **(b)** implement in a separate isolated git worktree (via harness subagent worktree isolation). Never decide for the user. |
+| **7. Active implementation in same repo** | For any distinct feature (Tier 3), **dispatch immediately**—never stop to ask. `buddy-ctl dispatch` auto-isolates in a fresh git worktree and reports `worktree_path` + `branch`. Only return `needs_decision` on genuine Tier 2 same-feature overlap or explicit `--no-worktree` conflict. | On `dispatched`, report the worktree branch and arm Watchdog; on `needs_decision`, ask user whether to reuse existing tab (`send`) or start fresh (`dispatch --force`). |
 
 - **On `dispatched` / `reused`**: Reply in 1–3 lines (no raw YAML) and **arm `Buddy Watchdog` in the same turn** using verbatim `recommended_watch` (Playbook 3).
-- **On `needs_decision`**: Ask the user with the candidate list (or active implementation session(s)) and execute their explicit choice using `brief_path`: reuse via `send` (after `task adopt -p "<proj>" -w "<win>"` if untracked), dispatch concurrently in the same repo (`dispatch ... --force` only after explicit user confirmation), or run in a separate isolated git worktree via harness subagent worktree isolation.
+- **On `needs_decision`**: Ask the user with the Tier 2 candidate list and execute their explicit choice using `brief_path`: reuse via `send` (after `task adopt -p "<proj>" -w "<win>"` if untracked) or start a separate task via `buddy-ctl dispatch ... --force` (which still auto-routes into a worktree if main is busy or dirty).
 - **Lost-Report Recovery**: Per `templates/orchestrator-AGENTS.md`, if interrupted before one or more Scout reports arrive, run `buddy-ctl status` at the start of the next turn and arm a Watchdog for **any** active task that appeared.
 
 ---
@@ -245,13 +261,14 @@ next_action: "<1-line instruction for parent/user>"
 
 | Command | Flags & Purpose |
 | :--- | :--- |
-| `buddy-ctl dispatch` | `-p <proj> -m "<prompt>" [-t <slug>] [-a <agent>] [-M/--model <model>] [--engine <eng>] [--force]` — Atomic spawn, readiness probe, modal dismissal, prompt delivery, and pickup verification. |
+| `buddy-ctl dispatch` | `-p <proj> -m "<prompt>" [-t <slug>] [-a <agent>] [-M/--model <model>] [--engine <eng>] [--worktree[=auto\|always\|never]] [--no-worktree] [--base <ref>] [--branch <name>] [--dry-run] [--force]` — Atomic spawn with auto main-vs-worktree routing, readiness probe, modal dismissal, prompt delivery, and pickup verification. |
 | `buddy-ctl task adopt` | `-p <proj> -w <window-id-or-label> [-t <slug>] [-a <agent>] [--engine <eng>]` — Adopt an untracked user-opened window into Buddy state (`origin: "user"`). |
-| `buddy-ctl task start` | `-p <proj> -t <slug> [--prompt "<prompt>"] [-a <agent>] [-M/--model <model>] [--engine <eng>] [--force]` — Start a task tab with explicit slug. |
+| `buddy-ctl task start` | `-p <proj> -t <slug> [--prompt "<prompt>"] [-a <agent>] [-M/--model <model>] [--engine <eng>] [--worktree[=auto\|always\|never]] [--no-worktree] [--base <ref>] [--branch <name>] [--dry-run] [--force]` — Start a task tab with explicit slug. |
+| `buddy-ctl worktree` | `list [-p <proj>] [-f json\|table]` \| `setup -p <proj> -t <slug> [--rerun]` \| `remove -p <proj> -t <slug> [--delete-branch] [--force] [--dry-run]` \| `prune [-p <proj>] [--dry-run]` — Inspect, provision, safely remove, and prune git worktrees. |
 | `buddy-ctl models` | `[-a/--agent <name>] [--engine <eng>] [-q/--query <q>] [-f/--format json\|table\|brief]` — List available models for the target agent or engine. |
 | `buddy-ctl task update` | `-p <proj> -t <slug> --status <status> [--summary "<text>"]` — Manually update cached status/summary. |
-| `buddy-ctl task close` | `-p <proj> -t <slug>` — Close task window in multiplexer and mark closed. |
-| `buddy-ctl task clean` | `-p <proj> -t <slug> [--reason "..."] [--close] [--force] [--all-closed] [--prune-empty-project] [--dry-run]` — Remove closed task from active state and append audit record to `~/.buddy/history/tasks.jsonl` (`--force` requires explicit user consent). |
+| `buddy-ctl task close` | `-p <proj> -t <slug> [--remove-worktree] [--delete-branch] [--force]` — Close task window in multiplexer and mark closed (keeps worktree unless `--remove-worktree`). |
+| `buddy-ctl task clean` | `-p <proj> -t <slug> [--reason "..."] [--close] [--remove-worktree] [--delete-branch] [--force] [--all-closed] [--prune-empty-project] [--dry-run]` — Remove closed task from active state and append audit record to `~/.buddy/history/tasks.jsonl` (`--force` requires explicit user consent). |
 | `buddy-ctl task history` | `[-p <proj>] [-t <slug>] [--engine <eng>] [--since 7d] [--limit 20] [--json]` — Query append-only task cleanup history, newest first. |
 | `buddy-ctl status` | `[--sync] [--no-sync] [--format json\|table\|brief] [--engine <eng>]` — View tracked projects, tasks, and `untracked_windows` (auto-syncs if Rex cache >45s old unless `--no-sync`). |
 | `buddy-ctl watch` | `[--project <P> --task <T>] \| [--project <P>] \| [--all] [--interval 5] [--timeout 600] [--debounce 2] [--notify]` — Block until a watched task hits `waiting_for_input`, `ready_for_demo`, or `error` (desktop alerts follow `notifications.desktop_enabled`, off by default; pass `--notify` to force on). |

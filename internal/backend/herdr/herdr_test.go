@@ -255,7 +255,7 @@ func TestHerdrBackend_ListSessionsAndWindows_RPC(t *testing.T) {
 		t.Fatalf("ListWindows failed: %v", err)
 	}
 	wantWins := []backend.WindowInfo{
-		{WindowID: "t1", Label: "task-one", SessionID: "hc:alpha", BlockIDs: []string{"t1"}},
+		{WindowID: "t1", Label: "task-one", SessionID: "hc:alpha", Cwd: "/work/alpha", BlockIDs: []string{"t1"}},
 	}
 	if !reflect.DeepEqual(wins, wantWins) {
 		t.Fatalf("ListWindows(hc:alpha) = %+v, want %+v", wins, wantWins)
@@ -266,7 +266,7 @@ func TestHerdrBackend_ListSessionsAndWindows_RPC(t *testing.T) {
 		t.Fatalf("ListWindows(hc:beta) failed: %v", err)
 	}
 	wantBetaWins := []backend.WindowInfo{
-		{WindowID: "t2", Label: "custom-name", SessionID: "hc:beta", BlockIDs: []string{"t2"}},
+		{WindowID: "t2", Label: "custom-name", SessionID: "hc:beta", Cwd: "/work/beta", BlockIDs: []string{"t2"}},
 	}
 	if !reflect.DeepEqual(betaWins, wantBetaWins) {
 		t.Fatalf("ListWindows(hc:beta) = %+v, want %+v", betaWins, wantBetaWins)
@@ -334,6 +334,7 @@ func TestHerdrBackend_InspectWindow(t *testing.T) {
 		WindowID:  "t7",
 		Label:     "auth-fix",
 		SessionID: "hc:proj",
+		Cwd:       "/repo/proj",
 		BlockIDs:  []string{"t7"},
 	}
 	if !reflect.DeepEqual(win, want) {
@@ -1034,9 +1035,9 @@ func TestHerdrBackend_ListSessionsAndWindows_HybridMerge(t *testing.T) {
 		t.Fatalf("ListWindows(sp1) failed: %v", err)
 	}
 	wantSp1Wins := []backend.WindowInfo{
-		{WindowID: "t1", Label: "shell", SessionID: "sp1", BlockIDs: []string{"t1"}},
-		{WindowID: "t2", Label: "feat-hybrid", SessionID: "sp1", BlockIDs: []string{"t2"}},
-		{WindowID: "t3", Label: "legacy-task", SessionID: "sp1", BlockIDs: []string{"t3"}},
+		{WindowID: "t1", Label: "shell", SessionID: "sp1", Cwd: "/repo/buddy", BlockIDs: []string{"t1"}},
+		{WindowID: "t2", Label: "feat-hybrid", SessionID: "sp1", Cwd: "/repo/buddy", BlockIDs: []string{"t2"}},
+		{WindowID: "t3", Label: "legacy-task", SessionID: "sp1", Cwd: "/repo/buddy", BlockIDs: []string{"t3"}},
 	}
 	if !reflect.DeepEqual(sp1Wins, wantSp1Wins) {
 		t.Fatalf("ListWindows(sp1) = %+v, want %+v", sp1Wins, wantSp1Wins)
@@ -1047,7 +1048,7 @@ func TestHerdrBackend_ListSessionsAndWindows_HybridMerge(t *testing.T) {
 		t.Fatalf("ListWindows(sp2) failed: %v", err)
 	}
 	wantSp2Wins := []backend.WindowInfo{
-		{WindowID: "t4", Label: "opt-in", SessionID: "sp2", BlockIDs: []string{"t4"}},
+		{WindowID: "t4", Label: "opt-in", SessionID: "sp2", Cwd: "/repo/empty", BlockIDs: []string{"t4"}},
 	}
 	if !reflect.DeepEqual(sp2Wins, wantSp2Wins) {
 		t.Fatalf("ListWindows(sp2) = %+v, want %+v", sp2Wins, wantSp2Wins)
@@ -1059,9 +1060,9 @@ func TestHerdrBackend_ListSessionsAndWindows_HybridMerge(t *testing.T) {
 		t.Fatalf("ListWindows(hc:buddy) failed: %v", err)
 	}
 	wantHCBuddyWins := []backend.WindowInfo{
-		{WindowID: "t1", Label: "shell", SessionID: "hc:buddy", BlockIDs: []string{"t1"}},
-		{WindowID: "t2", Label: "feat-hybrid", SessionID: "hc:buddy", BlockIDs: []string{"t2"}},
-		{WindowID: "t3", Label: "legacy-task", SessionID: "hc:buddy", BlockIDs: []string{"t3"}},
+		{WindowID: "t1", Label: "shell", SessionID: "hc:buddy", Cwd: "/repo/buddy", BlockIDs: []string{"t1"}},
+		{WindowID: "t2", Label: "feat-hybrid", SessionID: "hc:buddy", Cwd: "/repo/buddy", BlockIDs: []string{"t2"}},
+		{WindowID: "t3", Label: "legacy-task", SessionID: "hc:buddy", Cwd: "/repo/buddy", BlockIDs: []string{"t3"}},
 	}
 	if !reflect.DeepEqual(hcBuddyWins, wantHCBuddyWins) {
 		t.Fatalf("ListWindows(hc:buddy) = %+v, want %+v", hcBuddyWins, wantHCBuddyWins)
@@ -1072,7 +1073,7 @@ func TestHerdrBackend_ListSessionsAndWindows_HybridMerge(t *testing.T) {
 		t.Fatalf("ListWindows(hc:worker) failed: %v", err)
 	}
 	wantWorkerWins := []backend.WindowInfo{
-		{WindowID: "t5", Label: "bg-job", SessionID: "hc:worker", BlockIDs: []string{"t5"}},
+		{WindowID: "t5", Label: "bg-job", SessionID: "hc:worker", Cwd: "/repo/worker", BlockIDs: []string{"t5"}},
 	}
 	if !reflect.DeepEqual(workerWins, wantWorkerWins) {
 		t.Fatalf("ListWindows(hc:worker) = %+v, want %+v", workerWins, wantWorkerWins)

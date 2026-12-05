@@ -30,6 +30,10 @@ type Client interface {
 	ListPermissions(ctx context.Context, sessionID string) ([]PermissionRequest, error)
 	ListForms(ctx context.Context, sessionID string) ([]FormRequest, error)
 	SubscribeEvents(ctx context.Context, types []string) (<-chan SSEEvent, error)
+	CreateWorktree(ctx context.Context, req WorktreeCreateRequest) (*WorktreeInfo, error)
+	ListWorktrees(ctx context.Context, projectID string) ([]WorktreeDirectory, error)
+	RemoveWorktree(ctx context.Context, req WorktreeRemoveRequest) error
+	RefreshWorktrees(ctx context.Context, projectID string) error
 }
 
 // ClientOption configures an HTTPClient.
@@ -453,4 +457,43 @@ func (c *HTTPClient) SubscribeEvents(ctx context.Context, types []string) (<-cha
 	}()
 
 	return ch, nil
+}
+
+func (c *HTTPClient) CreateWorktree(ctx context.Context, req WorktreeCreateRequest) (*WorktreeInfo, error) {
+	if strings.TrimSpace(req.ProjectID) == "" {
+		return nil, fmt.Errorf("opencode create worktree: projectID is required")
+	}
+	var out WorktreeInfo
+	if err := c.doJSON(ctx, http.MethodPost, "/api/worktree", nil, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) ListWorktrees(ctx context.Context, projectID string) ([]WorktreeDirectory, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return nil, fmt.Errorf("opencode list worktrees: projectID is required")
+	}
+	q := url.Values{}
+	q.Set("projectID", projectID)
+	var out []WorktreeDirectory
+	if err := c.doJSON(ctx, http.MethodGet, "/api/worktree", q, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *HTTPClient) RemoveWorktree(ctx context.Context, req WorktreeRemoveRequest) error {
+	if strings.TrimSpace(req.ProjectID) == "" || strings.TrimSpace(req.Directory) == "" {
+		return fmt.Errorf("opencode remove worktree: projectID and directory are required")
+	}
+	return c.doJSON(ctx, http.MethodDelete, "/api/worktree", nil, req, nil)
+}
+
+func (c *HTTPClient) RefreshWorktrees(ctx context.Context, projectID string) error {
+	if strings.TrimSpace(projectID) == "" {
+		return fmt.Errorf("opencode refresh worktrees: projectID is required")
+	}
+	body := map[string]string{"projectID": projectID}
+	return c.doJSON(ctx, http.MethodPost, "/api/worktree/refresh", nil, body, nil)
 }
