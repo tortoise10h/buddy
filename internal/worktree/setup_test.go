@@ -157,3 +157,29 @@ commands = [
 		t.Fatalf("unexpected manifest fields: %+v", m)
 	}
 }
+
+func TestParseSetupManifest_SampleTemplate(t *testing.T) {
+	templatePath := filepath.Join("..", "..", "templates", "wt-setup.toml")
+	m, err := ParseSetupManifest(templatePath)
+	if err != nil {
+		t.Fatalf("ParseSetupManifest(%s) failed: %v", templatePath, err)
+	}
+	if m.Version != 1 {
+		t.Errorf("Version = %d, want 1", m.Version)
+	}
+	if len(m.Env.Copy) != 2 || m.Env.Copy[0] != ".env" || m.Env.Copy[1] != ".env.local" {
+		t.Errorf("Env.Copy = %v, want [.env .env.local]", m.Env.Copy)
+	}
+	if len(m.Env.Ignore) != 2 || m.Env.Ignore[0] != ".env.production" || m.Env.Ignore[1] != ".env.prod" {
+		t.Errorf("Env.Ignore = %v, want [.env.production .env.prod]", m.Env.Ignore)
+	}
+	if len(m.Ports.Vars) != 2 || m.Ports.Base != 3010 || m.Ports.Step != 10 {
+		t.Errorf("Ports = %+v, want vars=[PORT VITE_PORT] base=3010 step=10", m.Ports)
+	}
+	if len(m.Clone.Paths) != 1 || m.Clone.Paths[0] != "node_modules" {
+		t.Errorf("Clone.Paths = %v, want [node_modules]", m.Clone.Paths)
+	}
+	if len(m.Clone.ValidateAgainst) != 4 {
+		t.Errorf("Clone.ValidateAgainst = %v, want 4 lockfiles", m.Clone.ValidateAgainst)
+	}
+}
