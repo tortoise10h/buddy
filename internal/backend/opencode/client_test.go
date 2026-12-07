@@ -222,3 +222,75 @@ func TestHTTPClient_SubscribeEventsSSE(t *testing.T) {
 		t.Fatalf("timed out waiting for SSE event")
 	}
 }
+
+func TestOpenCodeClient_WorktreeCreateListRemoveRefresh(t *testing.T) {
+	var seenMethods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenMethods = append(seenMethods, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/worktree":
+			var req WorktreeCreateRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode create worktree: %v", err)
+			}
+			if req.ProjectID != "proj_1" || req.Directory != "/tmp/wt-1" || req.Branch != "buddy/wt-1" {
+				t.Errorf("unexpected WorktreeCreateRequest: %+v", req)
+			}
+			_, _ = w.Write([]byte(`{"directory":"/tmp/wt-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/worktree":
+			if r.URL.Query().Get("projectID") != "proj_1" {
+				t.Errorf("expected projectID=proj_1, got %q", r.URL.Query().Get("projectID"))
+			}
+			_, _ = w.Write([]byte(`[{"directory":"/tmp/wt-1","strategy":"git"}]`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/worktree":
+			var req WorktreeRemoveRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode remove worktree: %v", err)
+			}
+			if !req.Force {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"_tag":"WorktreeError","name":"WorktreeError","data":{"message":"uncommitted changes","forceRequired":true}}`))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/worktree/refresh":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewHTTPClient(WithEndpoint(EndpointConfig{URL: srv.URL}))
+	ctx := context.Background()
+
+	info, err := client.CreateWorktree(ctx, WorktreeCreateRequest{
+		ProjectID: "proj_1",
+		Directory: "/tmp/wt-1",
+		Branch:    "buddy/wt-1",
+		Name:      "wt-1",
+	})
+	if err != nil || info.Directory != "/tmp/wt-1" {
+		t.Fatalf("CreateWorktree failed: info=%+v err=%v", info, err)
+	}
+
+	list, err := client.ListWorktrees(ctx, "proj_1")
+	if err != nil || len(list) != 1 || list[0].Directory != "/tmp/wt-1" {
+		t.Fatalf("ListWorktrees failed: list=%+v err=%v", list, err)
+	}
+
+	err = client.RemoveWorktree(ctx, WorktreeRemoveRequest{ProjectID: "proj_1", Directory: "/tmp/wt-1", Force: false})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || !apiErr.IsForceRequired() {
+		t.Fatalf("expected APIError with ForceRequired=true, got: %v", err)
+	}
+
+	if err := client.RemoveWorktree(ctx, WorktreeRemoveRequest{ProjectID: "proj_1", Directory: "/tmp/wt-1", Force: true}); err != nil {
+		t.Fatalf("RemoveWorktree(force=true) failed: %v", err)
+	}
+
+	if err := client.RefreshWorktrees(ctx, "proj_1"); err != nil {
+		t.Fatalf("RefreshWorktrees failed: %v", err)
+	}
+}

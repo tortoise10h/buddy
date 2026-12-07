@@ -11,7 +11,9 @@ import (
 
 type fakeTerminalBackend struct {
 	ensureSessionCalled    bool
+	ensureSessionCwd       string
 	createTaskWindowCalled bool
+	createTaskWindowCwd    string
 	sendCalled             bool
 	captureCalled          bool
 	lastSentText           string
@@ -32,6 +34,7 @@ func (f *fakeTerminalBackend) IsAvailable(ctx context.Context) bool {
 
 func (f *fakeTerminalBackend) EnsureSession(ctx context.Context, name string, cwd string) (backend.SessionInfo, error) {
 	f.ensureSessionCalled = true
+	f.ensureSessionCwd = cwd
 	return backend.SessionInfo{
 		SessionID: "sess_fake_1",
 		Name:      name,
@@ -53,6 +56,7 @@ func (f *fakeTerminalBackend) InspectWindow(ctx context.Context, sessionID, wind
 
 func (f *fakeTerminalBackend) CreateTaskWindow(ctx context.Context, sessionID, taskSlug, cwd string, agentCmd []string) (string, string, error) {
 	f.createTaskWindowCalled = true
+	f.createTaskWindowCwd = cwd
 	return "win_fake_1", "block_fake_1", nil
 }
 
@@ -395,5 +399,38 @@ func TestFindUnsubmittedPaste_MatchingAndFalsePositiveGuards(t *testing.T) {
 	}
 	if got := FindUnsubmittedPaste("┃  [Pasted ~19 lines]", "Fix [Pasted ~19 lines] issue"); got != "" {
 		t.Errorf("placeholder literally present in prompt should be ignored, got %q", got)
+	}
+}
+
+func TestTerminalEngine_Dispatch_SessionUsesMain_WindowUsesWorktree(t *testing.T) {
+	fake := &fakeTerminalBackend{}
+	eng := NewTerminalEngine(fake, WithReadinessTimeout(300*time.Millisecond))
+
+	res, err := eng.Dispatch(context.Background(), DispatchRequest{
+		ProjectName: "my-project",
+		ProjectPath: "/repos/my-project",
+		Cwd:         "/Users/me/.buddy/my-project/feat-wt",
+		TaskSlug:    "feat-wt",
+		Prompt:      "implement feature in worktree",
+		AgentCmd:    []string{"agy"},
+		Worktree: &WorktreeSpec{
+			Enabled: true,
+			Path:    "/Users/me/.buddy/my-project/feat-wt",
+			Branch:  "buddy/feat-wt",
+			BaseRef: "main",
+			Created: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Dispatch failed: %v", err)
+	}
+	if fake.ensureSessionCwd != "/repos/my-project" {
+		t.Errorf("EnsureSession cwd = %q, want main repo /repos/my-project", fake.ensureSessionCwd)
+	}
+	if fake.createTaskWindowCwd != "/Users/me/.buddy/my-project/feat-wt" {
+		t.Errorf("CreateTaskWindow cwd = %q, want worktree path", fake.createTaskWindowCwd)
+	}
+	if res.Cwd != "/Users/me/.buddy/my-project/feat-wt" || res.WorktreePath != "/Users/me/.buddy/my-project/feat-wt" || res.Branch != "buddy/feat-wt" || res.WorktreeOwner != "buddy" {
+		t.Errorf("unexpected DispatchResult worktree fields: %+v", res)
 	}
 }

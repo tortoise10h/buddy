@@ -8,6 +8,7 @@ import (
 
 	"github.com/tortoise10h/buddy/internal/backend"
 	"github.com/tortoise10h/buddy/internal/backend/t3"
+	"github.com/tortoise10h/buddy/internal/worktree"
 )
 
 // T3Runner defines the t3 CLI operations used by T3Engine.
@@ -70,21 +71,50 @@ func (e *T3Engine) Dispatch(ctx context.Context, req DispatchRequest) (*Dispatch
 		Provider:    provider,
 		Model:       model,
 	}
+	if req.Worktree != nil && req.Worktree.Enabled {
+		opts.Worktree = req.Worktree.BaseRef
+		if opts.Worktree == "" {
+			opts.Worktree = "HEAD"
+		}
+		opts.Branch = req.Worktree.Branch
+	}
 	out, err := e.runner.ThreadStart(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("t3 thread start: %w", err)
 	}
 
-	return &DispatchResult{
+	res := &DispatchResult{
 		SessionID: out.ProjectID,
 		WindowID:  out.ThreadID,
 		BlockID:   out.ThreadID,
+		Cwd:       req.ProjectPath,
 		PickedUp:  true,
 		Extra: map[string]any{
 			"backend": "t3",
 			"run_id":  out.RunID,
 		},
-	}, nil
+	}
+
+	if req.Worktree != nil && req.Worktree.Enabled {
+		branch := out.Branch
+		if branch == "" {
+			branch = opts.Branch
+		}
+		wtPath := strings.TrimSpace(out.WorktreePath)
+		if wtPath == "" && branch != "" {
+			if found, fErr := worktree.FindWorktreeByBranch(ctx, req.ProjectPath, branch); fErr == nil && found != nil {
+				wtPath = found.Path
+			}
+		}
+		if wtPath != "" {
+			res.Cwd = wtPath
+			res.WorktreePath = wtPath
+		}
+		res.Branch = branch
+		res.WorktreeOwner = "engine"
+	}
+
+	return res, nil
 }
 
 // Send delivers a follow-up text message to an existing T3 thread.
@@ -436,6 +466,19 @@ func (e *T3Engine) Close(ctx context.Context, sessionID, windowID string) error 
 
 func (e *T3Engine) Focus(ctx context.Context, sessionID, windowID string) error {
 	return nil
+}
+
+func (e *T3Engine) WorktreeCapability() WorktreeCapability {
+	return WorktreeNativeEngine
+}
+
+func (e *T3Engine) RemoveWorktree(ctx context.Context, sessionID, projectPath, worktreePath string, force bool) error {
+	_, err := worktree.Remove(ctx, worktree.RemoveOptions{
+		MainRepoPath: projectPath,
+		WorktreePath: worktreePath,
+		Force:        force,
+	})
+	return err
 }
 
 func (e *T3Engine) OpenDevSplit(ctx context.Context, sessionID, blockID, cwd, cmd string) (string, error) {

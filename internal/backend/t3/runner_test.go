@@ -40,14 +40,16 @@ func TestBuildThreadStartArgs_Full(t *testing.T) {
 		Prompt:      "Implement OAuth PKCE",
 		Provider:    "antigravity",
 		Model:       "gemini-3.8-flash-medium",
-		Worktree:    "task-auth-pkce",
+		Worktree:    "origin/main",
+		Branch:      "buddy/auth-pkce",
 	}
 	args := BuildThreadStartArgs(opts)
 	expected := []string{
 		"thread", "start", "/path/to/project", "Implement OAuth PKCE",
 		"--provider", "antigravity",
 		"--model", "gemini-3.8-flash-medium",
-		"--worktree", "task-auth-pkce",
+		"--worktree", "origin/main",
+		"--branch", "buddy/auth-pkce",
 		"--json",
 	}
 	if !reflect.DeepEqual(args, expected) {

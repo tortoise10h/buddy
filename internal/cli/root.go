@@ -86,6 +86,7 @@ func init() {
 	rootCmd.AddCommand(newEnsureSessionCmd())
 	rootCmd.AddCommand(newDispatchCmd())
 	rootCmd.AddCommand(newTaskCmd())
+	rootCmd.AddCommand(newWorktreeCmd())
 	rootCmd.AddCommand(newCaptureCmd())
 	rootCmd.AddCommand(newSendCmd())
 	rootCmd.AddCommand(newDemoCmd())

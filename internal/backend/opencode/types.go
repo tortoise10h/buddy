@@ -26,20 +26,33 @@ type APIError struct {
 	StatusCode int
 	Tag        string `json:"_tag,omitempty"`
 	Message    string `json:"message,omitempty"`
-	RawBody    string `json:"-"`
+	Data       *struct {
+		Message       string `json:"message,omitempty"`
+		ForceRequired *bool  `json:"forceRequired,omitempty"`
+	} `json:"data,omitempty"`
+	RawBody string `json:"-"`
 }
 
 func (e *APIError) Error() string {
-	if e.Message != "" {
+	msg := e.Message
+	if msg == "" && e.Data != nil {
+		msg = e.Data.Message
+	}
+	if msg != "" {
 		if e.Tag != "" {
-			return fmt.Sprintf("opencode api HTTP %d (%s): %s", e.StatusCode, e.Tag, e.Message)
+			return fmt.Sprintf("opencode api HTTP %d (%s): %s", e.StatusCode, e.Tag, msg)
 		}
-		return fmt.Sprintf("opencode api HTTP %d: %s", e.StatusCode, e.Message)
+		return fmt.Sprintf("opencode api HTTP %d: %s", e.StatusCode, msg)
 	}
 	if e.RawBody != "" {
 		return fmt.Sprintf("opencode api HTTP %d: %s", e.StatusCode, strings.TrimSpace(e.RawBody))
 	}
 	return fmt.Sprintf("opencode api HTTP %d", e.StatusCode)
+}
+
+// IsForceRequired reports whether this APIError is a WorktreeError requiring --force.
+func (e *APIError) IsForceRequired() bool {
+	return e != nil && e.Tag == "WorktreeError" && e.Data != nil && e.Data.ForceRequired != nil && *e.Data.ForceRequired
 }
 
 func (e *APIError) Is(target error) bool {
@@ -263,6 +276,33 @@ func (f FormRequest) Summary() string {
 		}
 	}
 	return "Waiting for form input"
+}
+
+// WorktreeCreateRequest is the JSON payload for POST /api/worktree.
+type WorktreeCreateRequest struct {
+	ProjectID string `json:"projectID"`
+	From      string `json:"from,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Directory string `json:"directory,omitempty"`
+	Name      string `json:"name,omitempty"`
+}
+
+// WorktreeInfo is the response from POST /api/worktree.
+type WorktreeInfo struct {
+	Directory string `json:"directory"`
+}
+
+// WorktreeDirectory is an entry returned by GET /api/worktree.
+type WorktreeDirectory struct {
+	Directory string `json:"directory"`
+	Strategy  string `json:"strategy,omitempty"`
+}
+
+// WorktreeRemoveRequest is the JSON payload for DELETE /api/worktree.
+type WorktreeRemoveRequest struct {
+	ProjectID string `json:"projectID"`
+	Directory string `json:"directory"`
+	Force     bool   `json:"force"`
 }
 
 // SSEEvent represents a single Server-Sent Event frame from GET /api/event.

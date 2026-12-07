@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/tortoise10h/buddy/internal/state"
+	"github.com/tortoise10h/buddy/internal/worktree"
 )
 
 var errAlreadyCleaned = errors.New("task already cleaned")
@@ -48,6 +49,8 @@ func newTaskCleanCmd() *cobra.Command {
 		allClosed         bool
 		dryRun            bool
 		pruneEmptyProject bool
+		removeWorktree    bool
+		deleteBranch      bool
 		engineName        string
 	)
 
@@ -61,7 +64,8 @@ close the task first, or --force to remove tracking state without closing the li
 Note: --force requires explicit user consent from the user in the current conversation.
 
 Cleaning state only updates Buddy's local tracking (~/.buddy/state/<engine>.json) and history
-log; it does NOT delete T3 threads from the T3 UI or remove git worktrees/branches.`,
+log by default; it does NOT delete T3 threads from the T3 UI or remove git worktrees/branches
+unless --remove-worktree is explicitly passed.`,
 		Example: `  buddy-ctl task clean -p buddy -t feat-auth --reason "merged PR #42"
   buddy-ctl task clean -p buddy -t feat-auth --close --reason "done and verified"
   buddy-ctl task clean -p buddy -t feat-auth --dry-run`,
@@ -107,6 +111,30 @@ log; it does NOT delete T3 threads from the T3 UI or remove git worktrees/branch
 							}
 						}
 						closedViaFlag = true
+					}
+				}
+			}
+
+			// If --remove-worktree is requested, remove the worktree BEFORE deleting state so
+			// dirty/unmerged refusals keep the task tracked for safe recovery.
+			var wtRes *worktree.RemoveResult
+			if removeWorktree {
+				st, loadErr := state.LoadStateForEngine(engName)
+				if loadErr != nil {
+					return loadErr
+				}
+				if proj, pErr := st.FindProject(projectName); pErr == nil {
+					if t, tErr := proj.FindTask(taskSlug); tErr == nil && t.WorktreePath != nil && strings.TrimSpace(*t.WorktreePath) != "" {
+						wasActive := !isCleanableStatus(t.Status)
+						if wasActive && !force && !closeFirst {
+							return fmt.Errorf("task '%s/%s' has status '%s' (not closed); run 'buddy-ctl task close -p %s -t %s' first, or pass --close / --force",
+								proj.Name, t.TaskSlug, t.Status, proj.Name, t.TaskSlug)
+						}
+						var rmErr error
+						wtRes, rmErr = removeTaskWorktree(cmd.Context(), engName, *proj, *t, deleteBranch, force, false)
+						if rmErr != nil {
+							return rmErr
+						}
 					}
 				}
 			}
@@ -199,6 +227,10 @@ log; it does NOT delete T3 threads from the T3 UI or remove git worktrees/branch
 				"cleanup_id":     cleanedRec.CleanupID,
 				"history_path":   state.GetHistoryPath(),
 			}
+			if wtRes != nil {
+				resp["worktree_removed"] = wtRes.Removed
+				resp["branch_deleted"] = wtRes.BranchDeleted
+			}
 			return encodeJSON(cmd, resp)
 		},
 	}
@@ -211,6 +243,8 @@ log; it does NOT delete T3 threads from the T3 UI or remove git worktrees/branch
 	cmd.Flags().BoolVar(&allClosed, "all-closed", false, "Clean all tasks with status 'closed' or 'done' (all projects, or scoped by -p)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be cleaned without modifying state or history")
 	cmd.Flags().BoolVar(&pruneEmptyProject, "prune-empty-project", false, "Remove the project entry from state when no tasks or untracked windows remain")
+	cmd.Flags().BoolVar(&removeWorktree, "remove-worktree", false, "Also safely remove the task's git worktree (refuses dirty without --force)")
+	cmd.Flags().BoolVar(&deleteBranch, "delete-branch", false, "When used with --remove-worktree, also delete the local branch if merged (or with --force)")
 	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd

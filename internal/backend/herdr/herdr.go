@@ -560,10 +560,15 @@ func (b *HerdrBackend) ListWindows(ctx context.Context, sessionID string) ([]bac
 					hcCopy := hcT
 					hcPtr = &hcCopy
 				}
+				cwd := ""
+				if hcPtr != nil {
+					cwd = effectiveCwd(*hcPtr)
+				}
 				windows = append(windows, backend.WindowInfo{
 					WindowID:  at.Terminal,
 					Label:     windowLabelForAppTerminal(at, tab, hcPtr),
 					SessionID: sessionID,
+					Cwd:       cwd,
 					BlockIDs:  []string{at.Terminal},
 				})
 			}
@@ -591,6 +596,7 @@ func (b *HerdrBackend) ListWindows(ctx context.Context, sessionID string) ([]bac
 				WindowID:  t.Address,
 				Label:     windowLabelForTerminal(t),
 				SessionID: sessionID,
+				Cwd:       effectiveCwd(t),
 				BlockIDs:  []string{t.Address},
 			})
 		}
@@ -623,6 +629,7 @@ func (b *HerdrBackend) ListWindows(ctx context.Context, sessionID string) ([]bac
 			WindowID:  t.Address,
 			Label:     windowLabelForTerminal(t),
 			SessionID: sessionID,
+			Cwd:       effectiveCwd(t),
 			BlockIDs:  []string{t.Address},
 		})
 	}
@@ -676,6 +683,7 @@ func (b *HerdrBackend) InspectWindow(ctx context.Context, sessionID, windowID st
 		WindowID:  term.Address,
 		Label:     windowLabelForTerminal(term),
 		SessionID: resolvedSessionID,
+		Cwd:       effectiveCwd(term),
 		BlockIDs:  []string{term.Address},
 	}, nil
 }

@@ -57,6 +57,7 @@ Buddy routes execution through pluggable engines, each with its own isolated sta
 | **Adaptive Engine Detection** | Automatically detects your active host environment (`rex`, `herdr`, `opencode`, `t3`) or falls back to your configured default engine. |
 | **O(1) Local State Cache & Audit Log** | Tracks active projects, tabs, and threads per engine for sub-50ms status checks, and archives cleaned tasks to `~/.buddy/history/tasks.jsonl`. |
 | **Zero-Bloat Context Injection** | Injects live task status transiently on each turn via a `PreInvocation` hook and discards it afterward so chat history stays lean. |
+| **Automatic Git Worktree Isolation** | Runs on the main repo when idle and clean, and automatically isolates concurrent unrelated tasks into `~/.buddy/worktree/<project>/<worktree>` (or engine-native worktrees in `t3`/`opencode`) with `.env` seeding, APFS clone acceleration, and port isolation. |
 | **Confidence-Gated Tab Reuse** | Automatically reuses matching tabs, asks before duplicating ambiguous work, and creates fresh tabs for distinct tasks. |
 | **Background Watchdog & Alerts** | Monitors active workers asynchronously in a subagent and alerts you when input is needed or work completes (optional macOS desktop notifications, off by default). |
 | **Live Reconciliation & Tab Adoption** | Treats live panes/threads as the source of truth and lets Buddy adopt sessions you started manually outside Buddy. |
@@ -251,14 +252,15 @@ While Buddy calls `buddy-ctl` automatically on your behalf, you can also run any
 
 | Command | Description |
 | :--- | :--- |
-| `buddy-ctl dispatch` | Atomic dispatch: slugify, spawn worker, inject prompt, verify pickup (`-p`, `-m`, `-t`, `--agent`, `--model`, `--engine`, `--force`) |
-| `buddy-ctl batch` | Dispatch multiple tasks across repos concurrently (`--json`, `--file`) |
-| `buddy-ctl task start` | Start a new worker tab/thread (`-p`, `-t`, `--prompt`, `--agent`, `--model`, `--engine`) |
+| `buddy-ctl dispatch` | Atomic dispatch with auto main-vs-worktree routing, spawn, prompt injection, and pickup check (`-p`, `-m`, `-t`, `--agent`, `--model`, `--engine`, `--worktree`, `--no-worktree`, `--base`, `--branch`, `--dry-run`, `--force`) |
+| `buddy-ctl batch` | Dispatch multiple tasks across repos concurrently (`--json`, `--file`; supports per-item `worktree`, `base`, `branch`) |
+| `buddy-ctl task start` | Start a new worker tab/thread (`-p`, `-t`, `--prompt`, `--agent`, `--model`, `--engine`, `--worktree`, `--no-worktree`, `--base`, `--branch`, `--dry-run`) |
 | `buddy-ctl task adopt` | Bring an out-of-band manual tab/session under Buddy tracking (`-p`, `-w`, `-t`, `--agent`) |
 | `buddy-ctl task update` | Update tracked status or summary (`-p`, `-t`, `--status`, `--summary`) |
-| `buddy-ctl task close` | Stop/close a worker tab or interrupt an active desktop session (`-p`, `-t`) |
-| `buddy-ctl task clean` | Remove closed tasks from active state and append audit log (`-p`, `-t`, `--close`, `--all-closed`, `--reason`) |
+| `buddy-ctl task close` | Stop/close a worker tab or interrupt an active desktop session (`-p`, `-t`, `--remove-worktree`, `--delete-branch`) |
+| `buddy-ctl task clean` | Remove closed tasks from active state and append audit log (`-p`, `-t`, `--close`, `--remove-worktree`, `--delete-branch`, `--all-closed`, `--reason`) |
 | `buddy-ctl task history` | View archived task audit history (`-p`, `--limit`) |
+| `buddy-ctl worktree` | Manage git worktrees (`list`, `setup`, `remove`, `prune`) |
 
 ### Inspection, Interaction & Monitoring
 
@@ -280,9 +282,14 @@ While Buddy calls `buddy-ctl` automatically on your behalf, you can also run any
 buddy-ctl status --format table
 buddy-ctl status --sync --all-engines
 
-# Dispatch a task (include any planning instructions directly in --prompt)
+# Dispatch a task (auto-routes to main if idle & clean, or to a worktree if busy/dirty)
 buddy-ctl dispatch -p docnotate -m "Add keyboard shortcut to resolve inline comments"
 buddy-ctl dispatch -p docnotate -t perf-fix -a pi -M gemini-4-neon-high -m "Profile render loop"
+buddy-ctl dispatch -p docnotate -t billing --worktree --dry-run -m "Preview worktree plan"
+
+# Manage worktrees directly or remove safely on cleanup
+buddy-ctl worktree list -p docnotate --format table
+buddy-ctl task clean -p docnotate -t perf-fix --close --remove-worktree --reason "merged"
 
 # Inspect output, answer a worker, or open a live demo
 buddy-ctl capture -p docnotate -t perf-fix
@@ -305,3 +312,4 @@ buddy-ctl config set notifications.desktop_enabled true
 - [OpenCode Desktop Integration Guide](docs/opencode-desktop.md)
 - [Buddy Orchestrator Skill](skills/buddy/SKILL.md)
 - [Control Tower System Prompt Template](templates/orchestrator-AGENTS.md)
+- [Worktree Setup Manifest Template (`.wt/setup.toml`)](templates/wt-setup.toml)

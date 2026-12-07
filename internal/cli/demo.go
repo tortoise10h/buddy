@@ -3,8 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/tortoise10h/buddy/internal/state"
 )
 
 func newDemoCmd() *cobra.Command {
@@ -28,6 +30,24 @@ func newDemoCmd() *cobra.Command {
 				return fmt.Errorf("missing session_id or window_id for task '%s'", task)
 			}
 
+			var taskCwd string
+			var taskPorts map[string]int
+			if st, loadErr := state.LoadStateForEngine(engName); loadErr == nil {
+				if p, pErr := st.FindProject(projName); pErr == nil {
+					taskCwd = p.ProjectPath
+					if taskSlug != "" {
+						if t, tErr := p.FindTask(taskSlug); tErr == nil {
+							if strings.TrimSpace(t.Cwd) != "" {
+								taskCwd = t.Cwd
+							} else if t.WorktreePath != nil && strings.TrimSpace(*t.WorktreePath) != "" {
+								taskCwd = *t.WorktreePath
+							}
+							taskPorts = t.Ports
+						}
+					}
+				}
+			}
+
 			eng, err := getEngine(engName)
 			if err != nil {
 				return err
@@ -38,7 +58,8 @@ func newDemoCmd() *cobra.Command {
 
 			var devBlockID *string
 			if cmdStr != "" && !focusOnly && blkID != "" {
-				splitID, err := eng.OpenDevSplit(cmd.Context(), sessID, blkID, "", cmdStr)
+				effectiveCmd := formatEnvPrefixedCmd(taskPorts, cmdStr)
+				splitID, err := eng.OpenDevSplit(cmd.Context(), sessID, blkID, taskCwd, effectiveCmd)
 				if err != nil {
 					return fmt.Errorf("failed to open dev split: %w", err)
 				}
@@ -49,8 +70,12 @@ func newDemoCmd() *cobra.Command {
 				"status":    "ok",
 				"project":   projName,
 				"task":      taskSlug,
+				"cwd":       taskCwd,
 				"focused":   true,
 				"dev_split": devBlockID,
+			}
+			if len(taskPorts) > 0 {
+				resp["ports"] = taskPorts
 			}
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetIndent("", "  ")

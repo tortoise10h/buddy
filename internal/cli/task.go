@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -12,6 +11,7 @@ import (
 	"github.com/tortoise10h/buddy/internal/engine"
 	"github.com/tortoise10h/buddy/internal/project"
 	"github.com/tortoise10h/buddy/internal/state"
+	"github.com/tortoise10h/buddy/internal/worktree"
 )
 
 func newTaskCmd() *cobra.Command {
@@ -35,13 +35,18 @@ func newTaskCmd() *cobra.Command {
 
 func newTaskStartCmd() *cobra.Command {
 	var (
-		projectName string
-		taskSlug    string
-		agentName   string
-		modelName   string
-		prompt      string
-		engineName  string
-		force       bool
+		projectName  string
+		taskSlug     string
+		agentName    string
+		modelName    string
+		prompt       string
+		engineName   string
+		worktreeFlag string
+		noWorktree   bool
+		baseRef      string
+		branchName   string
+		force        bool
+		dryRun       bool
 	)
 
 	cmd := &cobra.Command{
@@ -51,132 +56,30 @@ func newTaskStartCmd() *cobra.Command {
 			if projectName == "" {
 				return fmt.Errorf("missing required --project (-p) argument")
 			}
-			if taskSlug == "" {
-				if prompt != "" {
-					taskSlug = project.DeriveSlug("", prompt, projectName)
-				} else {
-					return fmt.Errorf("missing required --task (-t) argument")
-				}
+			if taskSlug == "" && prompt == "" {
+				return fmt.Errorf("missing required --task (-t) argument")
 			}
 
-			cfg, err := config.LoadConfig()
-			if err != nil {
-				return err
-			}
-
-			resEngine := engine.ResolveEngine(engineName, os.Getenv, cfg)
-			resEngine.WarnUnknownHost(os.Stderr)
-			engineName = resEngine.EngineName
-			eng, err := getEngine(engineName)
-			if err != nil {
-				return err
-			}
-
-			reconcileActiveIfStale(cmd.Context(), engineName, defaultSyncTTL)
-
-			st, err := state.LoadStateForEngine(engineName)
-			if err != nil {
-				return err
-			}
-
-			projName, projPath, err := project.ResolveProject(projectName, cfg, st)
-			if err != nil {
-				return err
-			}
-
-			slug := project.DeriveSlug(taskSlug, prompt, projName)
-
-			if !force {
-				if candidates := findCandidateCollisions(st, projName, slug, prompt); len(candidates) > 0 {
-					return formatCandidateCollisionError(projName, slug, candidates)
-				}
-			}
-
-			resolved, err := resolveWorkerWithModel(engineName, agentName, modelName, cfg)
-			if err != nil {
-				return err
-			}
-
-			res, err := eng.Dispatch(cmd.Context(), engine.DispatchRequest{
-				ProjectName: projName,
-				ProjectPath: projPath,
-				TaskSlug:    slug,
-				Prompt:      prompt,
-				Model:       resolved.Model,
-				AgentCmd:    resolved.AgentCmd,
+			out, err := executeTaskDispatch(cmd.Context(), dispatchFlowInput{
+				ProjectQuery: projectName,
+				TaskSlug:     taskSlug,
+				Prompt:       prompt,
+				AgentFlag:    agentName,
+				ModelFlag:    modelName,
+				EngineFlag:   engineName,
+				WorktreeFlag: worktreeFlag,
+				NoWorktree:   noWorktree,
+				BaseRef:      baseRef,
+				Branch:       branchName,
+				Force:        force,
+				DryRun:       dryRun,
+				StatusLabel:  "started",
+				ErrOut:       cmd.ErrOrStderr(),
 			})
 			if err != nil {
 				return err
 			}
-
-			preview := "Started via CLI"
-			if prompt != "" {
-				preview = prompt
-				if len(preview) > 60 {
-					preview = preview[:60] + "..."
-				}
-			}
-
-			var initialPrompt *string
-			if prompt != "" {
-				initialPrompt = &prompt
-			}
-
-			taskStatus := "running"
-			taskSummary := preview
-			if prompt != "" && !res.PickedUp {
-				taskStatus = "waiting_for_input"
-				if res.PickupReason != "" {
-					taskSummary = res.PickupReason
-				}
-			}
-
-			var updatedState *state.State
-			err = state.MutateStateForEngine(engineName, func(s *state.State) error {
-				s.RecordTask(projName, projPath, res.SessionID, projName, state.TaskState{
-					TaskSlug:      slug,
-					Engine:        engineName,
-					WindowID:      res.WindowID,
-					WindowLabel:   slug,
-					AgentBlockID:  res.BlockID,
-					Agent:         resolved.AgentLabel,
-					Model:         resolved.Model,
-					Cwd:           projPath,
-					Status:        taskStatus,
-					Origin:        "buddy",
-					InitialPrompt: initialPrompt,
-					LastSummary:   taskSummary,
-				})
-				updatedState = s
-				return nil
-			})
-			if err != nil {
-				return fmt.Errorf("failed to record task in state: %w", err)
-			}
-
-			recWatch := computeRecommendedWatch(updatedState)
-			activeInProj := collectActiveTasksInProject(updatedState, projName)
-
-			resp := map[string]any{
-				"status":                  "started",
-				"project":                 projName,
-				"task":                    slug,
-				"picked_up":               res.PickedUp,
-				"window_id":               res.WindowID,
-				"agent_block_id":          res.BlockID,
-				"agent":                   resolved.AgentLabel,
-				"active_tasks_in_project": activeInProj,
-				"recommended_watch":       recWatch,
-			}
-			if resolved.Model != "" {
-				resp["model"] = resolved.Model
-			}
-			if res.PickupReason != "" {
-				resp["pickup_reason"] = res.PickupReason
-			}
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			enc.SetIndent("", "  ")
-			return enc.Encode(resp)
+			return encodePrettyJSON(cmd.OutOrStdout(), out.Payload)
 		},
 	}
 
@@ -186,7 +89,13 @@ func newTaskStartCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&modelName, "model", "M", "", "Model override for the worker agent (e.g. gemini-4-neon-high or provider/model)")
 	cmd.Flags().StringVar(&prompt, "prompt", "", "Initial prompt for worker agent")
 	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
+	cmd.Flags().StringVar(&worktreeFlag, "worktree", "", "Worktree routing mode: auto, always, or never (bare --worktree equals always)")
+	cmd.Flags().Lookup("worktree").NoOptDefVal = "always"
+	cmd.Flags().BoolVar(&noWorktree, "no-worktree", false, "Shorthand for --worktree=never (always run on main repo)")
+	cmd.Flags().StringVar(&baseRef, "base", "", "Base branch, tag, or commit when creating a worktree")
+	cmd.Flags().StringVar(&branchName, "branch", "", "Branch name for the new worktree (default: <branch_prefix><slug>)")
 	cmd.Flags().BoolVar(&force, "force", false, "Bypass candidate duplicate guard and start a new task tab")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview routing and worktree plan without mutating disk or spawning a worker")
 
 	return cmd
 }
@@ -256,6 +165,7 @@ func newTaskAdoptCmd() *cobra.Command {
 							WindowID:  uw.WindowID,
 							Label:     uw.Label,
 							SessionID: p.RexSessionID,
+							Cwd:       uw.Cwd,
 						}
 						if uw.BlockID != "" {
 							matchedWin.BlockIDs = []string{uw.BlockID}
@@ -347,6 +257,16 @@ func newTaskAdoptCmd() *cobra.Command {
 					}
 				}
 
+				adoptedCwd := projPath
+				var adoptedWT *string
+				if matchedWin.Cwd != "" {
+					adoptedCwd = matchedWin.Cwd
+					if projPath != "" && !worktree.SamePath(matchedWin.Cwd, projPath) {
+						p := matchedWin.Cwd
+						adoptedWT = &p
+					}
+				}
+
 				var updatedState *state.State
 				err = state.MutateStateForEngine(engName, func(s *state.State) error {
 					s.RecordTask(projName, projPath, sessID, projName, state.TaskState{
@@ -356,7 +276,8 @@ func newTaskAdoptCmd() *cobra.Command {
 						WindowLabel:  matchedWin.Label,
 						AgentBlockID: blockID,
 						Agent:        agentName,
-						Cwd:          projPath,
+						Cwd:          adoptedCwd,
+						WorktreePath: adoptedWT,
 						Status:       detectedStatus,
 						Origin:       "user",
 						LastSummary:  detectedSummary,
@@ -430,18 +351,26 @@ func newTaskAdoptCmd() *cobra.Command {
 					}
 				}
 
-				if (!found || sessID == "" || matchedWin.Label == matchedWin.WindowID) && ocEng != nil && projPath != "" {
-					if sessions, listErr := ocEng.ListProjectSessions(cmd.Context(), projPath, 50); listErr == nil {
+				if (!found || sessID == "" || matchedWin.Label == matchedWin.WindowID || matchedWin.Cwd == "") && ocEng != nil && (projPath != "" || sessID != "") {
+					if sessions, listErr := ocEng.ListProjectSessionsForProject(cmd.Context(), sessID, projPath, 50); listErr == nil {
 						for _, s := range sessions {
 							if s.ID == windowSpec || (!found && strings.EqualFold(s.Title, windowSpec)) {
+								sessDir := ""
+								if s.Location != nil {
+									sessDir = s.Location.Directory
+								}
 								if !found {
 									matchedWin = backend.WindowInfo{
 										WindowID:  s.ID,
 										Label:     truncateT3Label(s.Title, 40),
 										SessionID: s.ProjectID,
+										Cwd:       sessDir,
 										BlockIDs:  []string{s.ID},
 									}
 									found = true
+								}
+								if matchedWin.Cwd == "" && sessDir != "" {
+									matchedWin.Cwd = sessDir
 								}
 								if sessID == "" && s.ProjectID != "" {
 									sessID = s.ProjectID
@@ -452,6 +381,11 @@ func newTaskAdoptCmd() *cobra.Command {
 								break
 							}
 						}
+					}
+				}
+				if found && matchedWin.Cwd == "" && ocEng != nil {
+					if info, iErr := ocEng.GetSessionInfo(cmd.Context(), matchedWin.WindowID); iErr == nil && info != nil && info.Location != nil {
+						matchedWin.Cwd = info.Location.Directory
 					}
 				}
 
@@ -482,6 +416,16 @@ func newTaskAdoptCmd() *cobra.Command {
 					agentName = "opencode"
 				}
 
+				adoptedCwd := projPath
+				var adoptedWT *string
+				if matchedWin.Cwd != "" {
+					adoptedCwd = matchedWin.Cwd
+					if projPath != "" && !worktree.SamePath(matchedWin.Cwd, projPath) {
+						p := matchedWin.Cwd
+						adoptedWT = &p
+					}
+				}
+
 				var updatedState *state.State
 				err = state.MutateStateForEngine(engName, func(s *state.State) error {
 					s.RecordTask(projName, projPath, sessID, projName, state.TaskState{
@@ -491,7 +435,8 @@ func newTaskAdoptCmd() *cobra.Command {
 						WindowLabel:  matchedWin.Label,
 						AgentBlockID: blockID,
 						Agent:        agentName,
-						Cwd:          projPath,
+						Cwd:          adoptedCwd,
+						WorktreePath: adoptedWT,
 						Status:       detectedStatus,
 						Origin:       "user",
 						LastSummary:  detectedSummary,
@@ -599,6 +544,16 @@ func newTaskAdoptCmd() *cobra.Command {
 				}
 			}
 
+			adoptedTermCwd := projPath
+			var adoptedTermWT *string
+			if matchedWin.Cwd != "" {
+				adoptedTermCwd = matchedWin.Cwd
+				if projPath != "" && !worktree.SamePath(matchedWin.Cwd, projPath) {
+					p := matchedWin.Cwd
+					adoptedTermWT = &p
+				}
+			}
+
 			var updatedState *state.State
 			err = state.MutateStateForEngine(engName, func(s *state.State) error {
 				s.RecordTask(projName, projPath, sessID, projName, state.TaskState{
@@ -608,7 +563,8 @@ func newTaskAdoptCmd() *cobra.Command {
 					WindowLabel:  matchedWin.Label,
 					AgentBlockID: blockID,
 					Agent:        agentName,
-					Cwd:          projPath,
+					Cwd:          adoptedTermCwd,
+					WorktreePath: adoptedTermWT,
 					Status:       detectedStatus,
 					Origin:       "user",
 					LastSummary:  detectedSummary,
@@ -733,16 +689,19 @@ func newTaskUpdateCmd() *cobra.Command {
 
 func newTaskCloseCmd() *cobra.Command {
 	var (
-		project    string
-		task       string
-		window     string
-		session    string
-		engineName string
+		project        string
+		task           string
+		window         string
+		session        string
+		engineName     string
+		removeWorktree bool
+		deleteBranch   bool
+		force          bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "close",
-		Short: "Close task tab/session and update state",
+		Short: "Close task tab/session and update state (preserves worktree unless --remove-worktree)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resolvedEngine := resolveActiveEngine(engineName)
 			var sessID, winID, projName, taskSlug, engName string
@@ -768,13 +727,28 @@ func newTaskCloseCmd() *cobra.Command {
 				return err
 			}
 
+			var (
+				closedProj state.ProjectState
+				closedTask state.TaskState
+				foundTask  bool
+			)
 			_ = state.MutateStateForEngine(engName, func(s *state.State) error {
 				if projName != "" && taskSlug != "" {
+					if p, pErr := s.FindProject(projName); pErr == nil {
+						if t, tErr := p.FindTask(taskSlug); tErr == nil {
+							closedProj = *p
+							closedTask = *t
+							foundTask = true
+						}
+					}
 					return s.UpdateTask(projName, taskSlug, "closed", "Task closed via CLI")
 				}
 				for pName, pData := range s.Projects {
 					for tSlug, tData := range pData.Tasks {
 						if tData.WindowID == winID {
+							closedProj = pData
+							closedTask = tData
+							foundTask = true
 							return s.UpdateTask(pName, tSlug, "closed", "Task closed via CLI")
 						}
 					}
@@ -782,11 +756,24 @@ func newTaskCloseCmd() *cobra.Command {
 				return nil
 			})
 
+			var wtRes *worktree.RemoveResult
+			if removeWorktree && foundTask && closedTask.WorktreePath != nil && strings.TrimSpace(*closedTask.WorktreePath) != "" {
+				var rmErr error
+				wtRes, rmErr = removeTaskWorktree(cmd.Context(), engName, closedProj, closedTask, deleteBranch, force, false)
+				if rmErr != nil {
+					return rmErr
+				}
+			}
+
 			resp := map[string]any{
 				"status":    "closed",
 				"project":   projName,
 				"task":      taskSlug,
 				"window_id": winID,
+			}
+			if wtRes != nil {
+				resp["worktree_removed"] = wtRes.Removed
+				resp["branch_deleted"] = wtRes.BranchDeleted
 			}
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetIndent("", "  ")
@@ -799,6 +786,9 @@ func newTaskCloseCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&window, "window", "w", "", "Direct window ID")
 	cmd.Flags().StringVarP(&session, "session", "s", "", "Direct session ID")
 	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
+	cmd.Flags().BoolVar(&removeWorktree, "remove-worktree", false, "Safely remove the task's git worktree after closing (refuses dirty without --force)")
+	cmd.Flags().BoolVar(&deleteBranch, "delete-branch", false, "When used with --remove-worktree, also delete the local branch if merged (or with --force)")
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "Force worktree/branch removal when combined with --remove-worktree (requires explicit user consent)")
 
 	return cmd
 }

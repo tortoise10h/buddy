@@ -77,14 +77,16 @@ func (e *TerminalEngine) Name() string {
 }
 
 func (e *TerminalEngine) Dispatch(ctx context.Context, req DispatchRequest) (*DispatchResult, error) {
-	// 1. Ensure project session exists
+	// 1. Ensure project session exists (anchored to main repo path: 1 project = 1 Session/Space)
 	sess, err := e.backend.EnsureSession(ctx, req.ProjectName, req.ProjectPath)
 	if err != nil {
 		return nil, fmt.Errorf("ensure session failed: %w", err)
 	}
 
-	// 2. Spawn task window running the agent command
-	winID, blockID, err := e.backend.CreateTaskWindow(ctx, sess.SessionID, req.TaskSlug, req.ProjectPath, req.AgentCmd)
+	effectiveCwd := req.EffectiveCwd()
+
+	// 2. Spawn task window running the agent command in effectiveCwd (worktree or main repo)
+	winID, blockID, err := e.backend.CreateTaskWindow(ctx, sess.SessionID, req.TaskSlug, effectiveCwd, req.AgentCmd)
 	if err != nil {
 		return nil, fmt.Errorf("create task window failed: %w", err)
 	}
@@ -93,7 +95,13 @@ func (e *TerminalEngine) Dispatch(ctx context.Context, req DispatchRequest) (*Di
 		SessionID: sess.SessionID,
 		WindowID:  winID,
 		BlockID:   blockID,
+		Cwd:       effectiveCwd,
 		PickedUp:  false,
+	}
+	if req.Worktree != nil && req.Worktree.Enabled {
+		result.WorktreePath = effectiveCwd
+		result.Branch = req.Worktree.Branch
+		result.WorktreeOwner = "buddy"
 	}
 
 	if req.Prompt == "" {
