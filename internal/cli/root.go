@@ -92,6 +92,7 @@ func init() {
 	rootCmd.AddCommand(newFocusCmd())
 	rootCmd.AddCommand(newStatusCmd())
 	rootCmd.AddCommand(newWatchCmd())
+	rootCmd.AddCommand(newWaitCmd())
 	rootCmd.AddCommand(newNotifyCmd())
 	rootCmd.AddCommand(newDiagnoseCmd())
 	rootCmd.AddCommand(newEngineCmd())

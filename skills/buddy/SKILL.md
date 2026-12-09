@@ -98,6 +98,20 @@ Every `dispatch`, `send`, and `batch` JSON response includes a computed `recomme
   ```
 - **Main-Thread Reads (Non-Watch Only)**: Run `buddy-ctl status`, `capture`, or `diagnose` directly on the main thread for immediate checks. **Never** use this path for `watch`.
 
+### 3. Waiting on External Commands & CI Runs (`buddy-ctl wait`)
+Use `buddy-ctl wait` (separate from task-focused `buddy-ctl watch`) when a background Watchdog subagent needs to wait on an external CLI command, CI pipeline, or readiness check:
+```sh
+# Blocking one-shot wait (e.g., CI run)
+buddy-ctl wait "gh run watch $(gh run list --commit <SHA> --limit 1 --json databaseId --jq '.[0].databaseId')"
+
+# Interval polling wait until exit 0 (passing --interval or --debounce implies --poll)
+buddy-ctl wait --poll --interval 10 --timeout 600 "curl -sf https://api.example.com/health"
+
+# Direct executable invocation without shell parsing
+buddy-ctl wait --timeout 300 -- gh run watch 123456789 --exit-status
+```
+- Returns structured JSON (`status`, `exit_code`, `timed_out`, `attempts`, `duration_ms`, `summary`, bounded `stdout`/`stderr` tails) or `--format brief`, cleans up the full process group on timeout/cancel, and respects `notifications.desktop_enabled` / `--notify`.
+
 ---
 
 ## Playbook 4: Dispatch Pickup Verification, Q&A Relay, Diagnosis, Demos & Cleanup
@@ -255,6 +269,7 @@ next_action: "<1-line instruction for parent/user>"
 | `buddy-ctl task history` | `[-p <proj>] [-t <slug>] [--engine <eng>] [--since 7d] [--limit 20] [--json]` — Query append-only task cleanup history, newest first. |
 | `buddy-ctl status` | `[--sync] [--no-sync] [--format json\|table\|brief] [--engine <eng>]` — View tracked projects, tasks, and `untracked_windows` (auto-syncs if Rex cache >45s old unless `--no-sync`). |
 | `buddy-ctl watch` | `[--project <P> --task <T>] \| [--project <P>] \| [--all] [--interval 5] [--timeout 600] [--debounce 2] [--notify]` — Block until a watched task hits `waiting_for_input`, `ready_for_demo`, or `error` (desktop alerts follow `notifications.desktop_enabled`, off by default; pass `--notify` to force on). |
+| `buddy-ctl wait` | `[command] \| [--cmd "<cmd>"] \| [-- <bin> [args...]] [--poll] [--interval 5] [--timeout 600] [--debounce 1] [--cwd <dir>] [--format json\|brief] [--max-output 4096] [--notify]` — Wait for an external CLI command once or on a poll interval with bounded output, process-group cleanup, and optional desktop alerts. |
 | `buddy-ctl send` | `-p <proj> -t <slug> (--text "<msg>" \| --key <key>)` — Send text (+ Enter) or special key (`enter`, `esc`, `ctrl+c`), transitioning task back to `running`. |
 | `buddy-ctl capture` | `-p <proj> -t <slug> [--lines 120]` — Capture recent terminal output lines from worker block. |
 | `buddy-ctl diagnose` | `-p <proj> -t <slug> [--lines 300]` — Extract structured error blocks, stack traces, and recent commands. |
