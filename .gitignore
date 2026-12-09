@@ -8,5 +8,7 @@ __pycache__/
 credentials*
 secrets*
 plans/
+docs/*
+!docs/opencode-desktop.md
 /bin/buddy-ctl
 /dist/
