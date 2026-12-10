@@ -99,7 +99,9 @@ Every `dispatch`, `send`, and `batch` JSON response includes a computed `recomme
 - **Main-Thread Reads (Non-Watch Only)**: Run `buddy-ctl status`, `capture`, or `diagnose` directly on the main thread for immediate checks. **Never** use this path for `watch`.
 
 ### 3. Waiting on External Commands & CI Runs (`buddy-ctl wait`)
-Use `buddy-ctl wait` (separate from task-focused `buddy-ctl watch`) when a background Watchdog subagent needs to wait on an external CLI command, CI pipeline, or readiness check:
+Use `buddy-ctl wait` (separate from task-focused `buddy-ctl watch`) to wait on an external CLI command, CI pipeline, deployment, or readiness check:
+- **Prefer native background task mode**: For long-running commands or polls, run `buddy-ctl wait` in the harness's native background task mode if supported (e.g., Antigravity / `agy` background task mode on `run_command`, Claude Code background task / `run_in_background`) so the harness notifies you on completion without extra subagent overhead.
+- **Fallback to background subagent**: If the harness does **not** support native background task mode for shell commands, run `buddy-ctl wait` inside a background Watchdog subagent (`invoke_subagent` / `delegate_task`)—never fake it with `&`/`nohup` or block the main thread unnecessarily. (Note: `buddy-ctl watch` remains subagent-only.)
 ```sh
 # Blocking one-shot wait (e.g., CI run)
 buddy-ctl wait "gh run watch $(gh run list --commit <SHA> --limit 1 --json databaseId --jq '.[0].databaseId')"
