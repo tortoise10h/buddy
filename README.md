@@ -272,6 +272,7 @@ While Buddy calls `buddy-ctl` automatically on your behalf, you can also run any
 | `buddy-ctl focus` | Focus a worker tab or session (`-p`, `-t`) |
 | `buddy-ctl demo` | Open a side-by-side dev server pane next to a worker (`-p`, `-t`, `--cmd`, `--focus-only`) |
 | `buddy-ctl watch` | Poll task(s) until input, demo, completion, or error (`-p`, `-t`, `--all`, `--interval`, `--timeout`, `--notify`) |
+| `buddy-ctl wait` | Wait for an external CLI command or readiness check once or on a poll interval (`--cmd`, `--poll`, `--interval`, `--timeout`, `--debounce`, `--cwd`, `--format`, `--max-output`, `--notify`) |
 | `buddy-ctl diagnose` | Extract error snippets and failure context from worker output (`-p`, `-t`, `--lines`) |
 | `buddy-ctl notify` | Send a macOS desktop notification when enabled in config or with `--force` (`--title`, `--message`, `--force`) |
 
@@ -300,6 +301,10 @@ buddy-ctl demo -p docnotate -t perf-fix --cmd "npm run dev"
 buddy-ctl watch --all --interval 5 --timeout 600
 buddy-ctl task adopt -p docnotate -w manual-refactor
 buddy-ctl task clean --all-closed --reason "merged"
+
+# Wait for an external CI run or poll an endpoint until ready
+buddy-ctl wait "gh run watch $(gh run list --commit HEAD --limit 1 --json databaseId --jq '.[0].databaseId')"
+buddy-ctl wait --poll --interval 5 --timeout 120 "curl -sf http://localhost:8080/health"
 
 # Optional: opt in to macOS desktop notifications (off by default)
 buddy-ctl config set notifications.desktop_enabled true

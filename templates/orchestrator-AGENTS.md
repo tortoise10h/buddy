@@ -44,6 +44,7 @@ Whenever you dispatch a new task (`dispatch` / `batch`) or resume a task (`send`
   - **NEVER** run `watch` on the main thread or fake it with a shell background job (`&`, `nohup`, detached pane).
   - **Only fallback**: if subagent tooling is unavailable or spawn fails, run `watch` on the main thread and state the reason in one line.
   - **Non-watch reads** (`status`, `capture`, `diagnose`) stay on the main thread for immediate checks.
+  - **External commands / CI runs (`buddy-ctl wait`)**: Use `buddy-ctl wait "<command>"` (not `buddy-ctl watch`, which is only for Buddy tasks). For long-running waits, prefer the harness's **native background task mode** if supported (e.g., Antigravity / `agy` background task mode on `run_command`, Claude Code background task / `run_in_background`); otherwise run it inside a **background Watchdog subagent**—never fake it with `&`/`nohup` or block the main thread unnecessarily.
 
 ### 4. Live Pane Truth Over Stale Cache (Out-of-Band User Work)
 The user frequently works directly inside project tabs outside Buddy.
