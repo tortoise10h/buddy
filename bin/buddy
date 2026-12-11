@@ -17,6 +17,22 @@ elif [ -x "$BUDDY_CTL" ]; then
     BUDDY_CTL_CMD="$BUDDY_CTL"
 fi
 
+# Delegate management subcommands before init/sync/agent resolution
+case "${1:-}" in
+    update|upgrade)
+        shift
+        if [ -z "$BUDDY_CTL_CMD" ]; then
+            echo "Error: buddy-ctl not found on PATH or at $BUDDY_CTL" >&2
+            exit 1
+        fi
+        if [ $# -gt 0 ]; then
+            exec "$BUDDY_CTL_CMD" update "$@"
+        else
+            exec "$BUDDY_CTL_CMD" update
+        fi
+        ;;
+esac
+
 print_help() {
     cat <<'EOF'
 Usage: buddy [options] [agent] [-- <agent-args...>]
@@ -45,6 +61,11 @@ Examples:
   buddy opencode            Launch with opencode agent
   buddy -a pi               Launch with pi agent
   buddy -- --model pro      Pass '--model pro' directly to the agent
+  buddy update              Upgrade buddy-ctl and refresh managed assets
+  buddy update --check      Check for a newer release without installing
+
+Subcommands:
+  buddy update [flags]      Check for updates and upgrade Buddy (alias: upgrade)
 
 Controller Commands:
   Run 'buddy-ctl --help' for task dispatch, status, and project management.
@@ -216,6 +237,16 @@ fi
 if [ ${#RESOLVED_CMD[@]} -eq 0 ]; then
     echo "Warning: Agent '$RESOLVED_AGENT' not found in config.agents. Falling back to bare executable '$RESOLVED_AGENT'." >&2
     RESOLVED_CMD=("$RESOLVED_AGENT")
+fi
+
+# Non-blocking cached update notice + async background refresh (0ms network wait)
+if [ -n "$BUDDY_CTL_CMD" ] && [ "${BUDDY_NO_UPDATE_CHECK:-0}" != "1" ] && [ "${BUDDY_NO_UPDATE_CHECK:-}" != "true" ]; then
+    if [ -t 2 ] || [ "${BUDDY_FORCE_UPDATE_CHECK:-0}" = "1" ]; then
+        UPDATE_NOTICE="$("$BUDDY_CTL_CMD" update --startup-notice 2>/dev/null || true)"
+        if [ -n "$UPDATE_NOTICE" ]; then
+            printf '%s\n' "$UPDATE_NOTICE" >&2
+        fi
+    fi
 fi
 
 mkdir -p "$BUDDY_DIR"

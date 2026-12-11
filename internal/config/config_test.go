@@ -338,3 +338,28 @@ func TestConfig_WorktreeDirtyIgnorePersistence(t *testing.T) {
 		t.Fatalf("GetWorktreeConfig returned shared slice backing array")
 	}
 }
+
+func TestConfig_UpdateCheckEnabled(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", tmpDir)
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if !cfg.UpdateCheckEnabled() {
+		t.Fatalf("expected UpdateCheckEnabled default true")
+	}
+
+	if err := cfg.SetPath("update.check", false); err != nil {
+		t.Fatalf("SetPath update.check failed: %v", err)
+	}
+
+	reloaded, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("reloaded LoadConfig failed: %v", err)
+	}
+	if reloaded.UpdateCheckEnabled() {
+		t.Fatalf("expected UpdateCheckEnabled false after SetPath")
+	}
+}

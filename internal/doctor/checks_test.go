@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/tortoise10h/buddy/internal/config"
+	"github.com/tortoise10h/buddy/internal/update"
 )
 
 func TestDoctor_DetectAndFix(t *testing.T) {
@@ -166,5 +167,44 @@ func TestDoctor_HerdrEngineAndHarnessChecks(t *testing.T) {
 	missingCheck, ok := findCheck(missingRep.Checks, "herdr (default)")
 	if !ok || missingCheck.Status != StatusFail {
 		t.Fatalf("expected herdr (default) fail when hc missing, got %+v (found=%v)", missingCheck, ok)
+	}
+}
+
+func TestDoctor_VersionInfoCacheOnly(t *testing.T) {
+	tmpHome := t.TempDir()
+	buddyDir := filepath.Join(tmpHome, ".buddy")
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("BUDDY_DIR", buddyDir)
+
+	if err := update.SaveCache(buddyDir, &update.Cache{
+		SchemaVersion: update.CacheSchemaVersion,
+		LatestVersion: "v0.7.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := Run(context.Background(), Options{
+		HomeDir:  tmpHome,
+		BuddyDir: buddyDir,
+		Version:  "v0.6.2",
+		Getenv:   func(string) string { return "" },
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+	})
+
+	var found *CheckResult
+	for i := range rep.Checks {
+		if rep.Checks[i].Name == "buddy version" {
+			found = &rep.Checks[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected 'buddy version' check in doctor report")
+	}
+	if found.Status != StatusInfo {
+		t.Fatalf("expected StatusInfo for version check, got %q", found.Status)
+	}
+	if !strings.Contains(found.Message, "v0.6.2") || !strings.Contains(found.Message, "v0.7.0") {
+		t.Fatalf("expected cached update hint in version check, got: %q", found.Message)
 	}
 }

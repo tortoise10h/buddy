@@ -170,3 +170,103 @@ func TestProvisionAssets_DevLinkAndDryRun(t *testing.T) {
 		t.Fatalf("AGENTS.md symlink target = %q", target)
 	}
 }
+
+func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
+	tmpHome := t.TempDir()
+	buddyDir := filepath.Join(tmpHome, ".buddy")
+	skillDir := filepath.Join(tmpHome, ".agents", "skills", "buddy")
+	launcherPath := filepath.Join(tmpHome, ".local", "bin", "buddy")
+
+	// Create fake dev repo with templates, skill, and bin/buddy.
+	repoDir := filepath.Join(tmpHome, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, "templates"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "skills", "buddy"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "templates", "orchestrator-AGENTS.md"), []byte("# Dev Agents\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "skills", "buddy", "SKILL.md"), []byte("# Dev Skill\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "bin", "buddy"), []byte("#!/usr/bin/env bash\necho dev\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Step 1: embedded install creates real files (no symlinks).
+	if _, err := ProvisionAssets(ProvisionOptions{
+		BuddyDir:        buddyDir,
+		HomeDir:         tmpHome,
+		Version:         "v0.6.2",
+		BuddyCtlPath:    filepath.Join(tmpHome, ".local", "bin", "buddy-ctl"),
+		BuddyBinPath:    launcherPath,
+		SkillTargetDirs: []string{skillDir},
+	}); err != nil {
+		t.Fatalf("step 1 embedded ProvisionAssets failed: %v", err)
+	}
+	for _, p := range []string{filepath.Join(buddyDir, "AGENTS.md"), filepath.Join(skillDir, "SKILL.md"), launcherPath} {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatalf("expected file %s: %v", p, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("expected real file at %s, got symlink", p)
+		}
+	}
+	launcherInfo, _ := os.Stat(launcherPath)
+	if launcherInfo.Mode().Perm()&0111 == 0 {
+		t.Fatalf("expected executable permissions on %s, got %v", launcherPath, launcherInfo.Mode().Perm())
+	}
+
+	// Step 2: dev-link install switches unmodified managed files to repo symlinks without --force.
+	if _, err := ProvisionAssets(ProvisionOptions{
+		BuddyDir:        buddyDir,
+		HomeDir:         tmpHome,
+		Version:         "v0.1.0-dev",
+		BuddyCtlPath:    filepath.Join(tmpHome, ".local", "bin", "buddy-ctl"),
+		BuddyBinPath:    launcherPath,
+		DevRepo:         repoDir,
+		SkillTargetDirs: []string{skillDir},
+	}); err != nil {
+		t.Fatalf("step 2 dev-link ProvisionAssets failed: %v", err)
+	}
+	for dest, wantTarget := range map[string]string{
+		filepath.Join(buddyDir, "AGENTS.md"): filepath.Join(repoDir, "templates", "orchestrator-AGENTS.md"),
+		skillDir:                             filepath.Join(repoDir, "skills", "buddy"),
+		launcherPath:                         filepath.Join(repoDir, "bin", "buddy"),
+	} {
+		gotTarget, err := os.Readlink(dest)
+		if err != nil {
+			t.Fatalf("expected symlink at %s: %v", dest, err)
+		}
+		if gotTarget != wantTarget {
+			t.Fatalf("symlink %s -> %q, want %q", dest, gotTarget, wantTarget)
+		}
+	}
+
+	// Step 3: embedded upgrade (buddy update) switches symlinks back to real files without --force.
+	if _, err := ProvisionAssets(ProvisionOptions{
+		BuddyDir:        buddyDir,
+		HomeDir:         tmpHome,
+		Version:         "v0.7.0",
+		BuddyCtlPath:    filepath.Join(tmpHome, ".local", "bin", "buddy-ctl"),
+		BuddyBinPath:    launcherPath,
+		SkillTargetDirs: []string{skillDir},
+	}); err != nil {
+		t.Fatalf("step 3 embedded ProvisionAssets failed: %v", err)
+	}
+	for _, p := range []string{filepath.Join(buddyDir, "AGENTS.md"), skillDir, launcherPath} {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatalf("expected path %s after step 3: %v", p, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("expected non-symlink at %s after step 3", p)
+		}
+	}
+}

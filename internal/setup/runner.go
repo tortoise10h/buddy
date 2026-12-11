@@ -25,6 +25,7 @@ type Options struct {
 	SkipSkills     bool
 	SkipHooks      bool
 	BuddyCtlPath   string
+	BuddyBinPath   string
 
 	// Configuration overrides (CLI flags)
 	ProjectsRoots     []string
@@ -372,6 +373,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				HomeDir:         homeDir,
 				Version:         opts.Version,
 				BuddyCtlPath:    buddyCtlPath,
+				BuddyBinPath:    opts.BuddyBinPath,
 				DevRepo:         opts.DevLink,
 				SkillTargetDirs: skillDirs,
 				SkipSkills:      opts.SkipSkills || (!opts.Upgrade && !wantSection("skills")),

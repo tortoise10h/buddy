@@ -13,6 +13,7 @@ import (
 	"github.com/tortoise10h/buddy/internal/project"
 	"github.com/tortoise10h/buddy/internal/setup"
 	"github.com/tortoise10h/buddy/internal/state"
+	"github.com/tortoise10h/buddy/internal/update"
 )
 
 const (
@@ -151,6 +152,9 @@ func Run(ctx context.Context, opts Options) *Report {
 		})
 	}
 
+	// Offline, cache-only version & install-mode info check (zero network calls)
+	add(checkVersionInfo(buddyDir, opts.Version))
+
 	// 2. Control Tower (~/.buddy/)
 	if os.IsNotExist(cfgReadErr) {
 		if opts.Fix {
@@ -278,6 +282,37 @@ func Run(ctx context.Context, opts Options) *Report {
 		report.Status = "healthy"
 	}
 	return report
+}
+
+func checkVersionInfo(buddyDir, currentVersion string) CheckResult {
+	ver := strings.TrimSpace(currentVersion)
+	if ver == "" {
+		ver = "unknown"
+	}
+
+	mode := "unknown"
+	if manifest, err := setup.LoadManagedManifest(buddyDir); err == nil && strings.TrimSpace(manifest.Mode) != "" {
+		mode = manifest.Mode
+	}
+
+	msg := fmt.Sprintf("%s (mode: %s)", ver, mode)
+	fixHint := ""
+	if cache, err := update.LoadCache(buddyDir); err == nil && cache != nil && cache.LatestVersion != "" {
+		if !update.IsDevVersion(ver) {
+			if newer, cmpErr := update.IsNewer(cache.LatestVersion, ver); cmpErr == nil && newer {
+				msg += fmt.Sprintf(" — update available: %s", update.NormalizeTag(cache.LatestVersion))
+				fixHint = "Run `buddy update` to upgrade"
+			}
+		}
+	}
+
+	return CheckResult{
+		Category: "Binaries & PATH",
+		Name:     "buddy version",
+		Status:   StatusInfo,
+		Message:  msg,
+		FixHint:  fixHint,
+	}
 }
 
 func checkAgentsMD(agentsPath, buddyDir, homeDir string, opts Options, probe *setup.ProbeResult) CheckResult {
