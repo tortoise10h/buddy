@@ -3,6 +3,8 @@ package worktree
 import (
 	"context"
 	"fmt"
+	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/tortoise10h/buddy/internal/state"
@@ -63,33 +65,40 @@ func normalizeMode(raw string) (RouteMode, error) {
 
 // RouteInput provides the context required to decide between main repo and worktree execution.
 type RouteInput struct {
-	Mode         RouteMode
-	State        *state.State
-	ProjectName  string
-	MainRepoPath string
+	Mode           RouteMode
+	State          *state.State
+	ProjectName    string
+	MainRepoPath   string
+	AllowDirtyMain bool     // In auto mode, proceed on main despite dirty files if no active task or in-progress git op blocks main.
+	DirtyIgnore    []string // Optional glob patterns ignored when evaluating dirty main-repo files in auto mode.
 	// RepoInfo optionally overrides live git inspection (useful in tests).
 	RepoInfo *RepoInspection
 }
 
 // RouteDecision describes the outcome of main-vs-worktree routing.
 type RouteDecision struct {
-	Target        string    `json:"target"` // "main" or "worktree"
-	UseWorktree   bool      `json:"use_worktree"`
-	Mode          RouteMode `json:"mode"`
-	Reason        string    `json:"reason"`
-	BlockingTasks []string  `json:"blocking_tasks,omitempty"`
-	DirtyFiles    []string  `json:"dirty_files,omitempty"`
-	InProgressOp  string    `json:"in_progress_op,omitempty"`
-	CurrentBranch string    `json:"current_branch,omitempty"`
+	Target            string            `json:"target"` // "main" or "worktree"
+	UseWorktree       bool              `json:"use_worktree"`
+	Mode              RouteMode         `json:"mode"`
+	Reason            string            `json:"reason"`
+	BlockingTasks     []string          `json:"blocking_tasks,omitempty"`
+	DirtyFiles        []string          `json:"dirty_files,omitempty"`
+	IgnoredDirtyFiles []string          `json:"ignored_dirty_files,omitempty"`
+	InProgressOp      string            `json:"in_progress_op,omitempty"`
+	CurrentBranch     string            `json:"current_branch,omitempty"`
+	DirtySummary      *DirtyDiffSummary `json:"dirty_summary,omitempty"`
 }
 
 // DecideRoute applies Buddy's main-repo vs. worktree routing rule:
-//   - mode=never: always run on main repo
+//   - mode=never: run on main repo (still refuses if another active task occupies main on a git repo)
 //   - mode=always: require git repo and run in a new worktree
 //   - mode=auto:
 //     - if not a git repo -> main (not_git_repo)
-//     - if NO active main-repo task AND NO uncommitted changes / in-progress git op -> main (main_clean_idle)
-//     - otherwise -> worktree (main_active_task, main_untracked_active, main_dirty, main_git_op_in_progress, or main_active_and_dirty)
+//     - if active main-repo task / active untracked tab / in-progress git op -> worktree
+//     - if NO uncommitted changes -> main (main_clean_idle)
+//     - if all uncommitted changes match DirtyIgnore -> main (main_idle_dirty_ignored)
+//     - if AllowDirtyMain is set -> main (main_idle_dirty_allowed)
+//     - otherwise -> worktree (main_dirty)
 func DecideRoute(ctx context.Context, in RouteInput) (RouteDecision, error) {
 	mode := in.Mode
 	if mode == "" {
@@ -105,11 +114,22 @@ func DecideRoute(ctx context.Context, in RouteInput) (RouteDecision, error) {
 
 	switch mode {
 	case ModeNever:
+		if repo.IsGitRepo {
+			occ := FindActiveMainRepoTasks(in.State, in.ProjectName, in.MainRepoPath)
+			if occ.Occupied() {
+				return RouteDecision{}, fmt.Errorf(
+					"cannot run on main repo with --worktree=never/--no-worktree: main checkout is occupied by active task(s) [%s]; omit --no-worktree to isolate in a worktree",
+					strings.Join(occ.AllBlockers(), ", "),
+				)
+			}
+		}
 		return RouteDecision{
 			Target:        "main",
 			UseWorktree:   false,
 			Mode:          mode,
 			Reason:        "flag_never",
+			DirtyFiles:    repo.DirtyFiles,
+			InProgressOp:  repo.InProgressOp,
 			CurrentBranch: repo.CurrentBranch,
 		}, nil
 
@@ -138,29 +158,55 @@ func DecideRoute(ctx context.Context, in RouteInput) (RouteDecision, error) {
 		occ := FindActiveMainRepoTasks(in.State, in.ProjectName, in.MainRepoPath)
 		hasActiveTask := len(occ.BlockingTasks) > 0
 		hasActiveUntracked := len(occ.BlockingUntracked) > 0
-		hasDirty := repo.IsDirty
 		hasGitOp := repo.InProgressOp != ""
 
-		if !hasActiveTask && !hasActiveUntracked && !hasDirty && !hasGitOp {
-			return RouteDecision{
-				Target:        "main",
-				UseWorktree:   false,
-				Mode:          mode,
-				Reason:        "main_clean_idle",
-				CurrentBranch: repo.CurrentBranch,
-			}, nil
+		blockingDirty, ignoredDirty := partitionDirtyFiles(repo.DirtyFiles, in.DirtyIgnore)
+		hasBlockingDirty := len(blockingDirty) > 0 || (repo.IsDirty && len(repo.DirtyFiles) == 0)
+
+		if !hasActiveTask && !hasActiveUntracked && !hasGitOp {
+			if !repo.IsDirty {
+				return RouteDecision{
+					Target:        "main",
+					UseWorktree:   false,
+					Mode:          mode,
+					Reason:        "main_clean_idle",
+					CurrentBranch: repo.CurrentBranch,
+				}, nil
+			}
+			if !hasBlockingDirty {
+				return RouteDecision{
+					Target:            "main",
+					UseWorktree:       false,
+					Mode:              mode,
+					Reason:            "main_idle_dirty_ignored",
+					IgnoredDirtyFiles: ignoredDirty,
+					CurrentBranch:     repo.CurrentBranch,
+				}, nil
+			}
+			if in.AllowDirtyMain {
+				return RouteDecision{
+					Target:            "main",
+					UseWorktree:       false,
+					Mode:              mode,
+					Reason:            "main_idle_dirty_allowed",
+					DirtyFiles:        blockingDirty,
+					IgnoredDirtyFiles: ignoredDirty,
+					CurrentBranch:     repo.CurrentBranch,
+				}, nil
+			}
 		}
 
-		reason := deriveWorktreeReason(hasActiveTask, hasActiveUntracked, hasDirty, hasGitOp)
+		reason := deriveWorktreeReason(hasActiveTask, hasActiveUntracked, hasBlockingDirty && !in.AllowDirtyMain, hasGitOp)
 		return RouteDecision{
-			Target:        "worktree",
-			UseWorktree:   true,
-			Mode:          mode,
-			Reason:        reason,
-			BlockingTasks: occ.AllBlockers(),
-			DirtyFiles:    repo.DirtyFiles,
-			InProgressOp:  repo.InProgressOp,
-			CurrentBranch: repo.CurrentBranch,
+			Target:            "worktree",
+			UseWorktree:       true,
+			Mode:              mode,
+			Reason:            reason,
+			BlockingTasks:     occ.AllBlockers(),
+			DirtyFiles:        blockingDirty,
+			IgnoredDirtyFiles: ignoredDirty,
+			InProgressOp:      repo.InProgressOp,
+			CurrentBranch:     repo.CurrentBranch,
 		}, nil
 
 	default:
@@ -183,4 +229,114 @@ func deriveWorktreeReason(hasActiveTask, hasActiveUntracked, hasDirty, hasGitOp 
 	default:
 		return "main_dirty"
 	}
+}
+
+func partitionDirtyFiles(files []string, patterns []string) (blocking []string, ignored []string) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	if len(patterns) == 0 {
+		out := make([]string, len(files))
+		copy(out, files)
+		return out, nil
+	}
+	for _, f := range files {
+		if matchesAnyDirtyIgnore(f, patterns) {
+			ignored = append(ignored, f)
+		} else {
+			blocking = append(blocking, f)
+		}
+	}
+	return blocking, ignored
+}
+
+func matchesAnyDirtyIgnore(dirtyPath string, patterns []string) bool {
+	if strings.Contains(dirtyPath, " -> ") {
+		parts := strings.SplitN(dirtyPath, " -> ", 2)
+		return matchesSinglePath(parts[0], patterns) && matchesSinglePath(parts[1], patterns)
+	}
+	return matchesSinglePath(dirtyPath, patterns)
+}
+
+func matchesSinglePath(rawPath string, patterns []string) bool {
+	clean := strings.TrimSpace(rawPath)
+	if len(clean) >= 2 && clean[0] == '"' && clean[len(clean)-1] == '"' {
+		clean = clean[1 : len(clean)-1]
+	}
+	clean = filepath.ToSlash(clean)
+	clean = strings.TrimPrefix(clean, "./")
+	isDir := strings.HasSuffix(clean, "/")
+	trimmed := strings.TrimSuffix(clean, "/")
+	if trimmed == "" {
+		return false
+	}
+
+	for _, rawPat := range patterns {
+		pat := strings.TrimSpace(rawPat)
+		if pat == "" {
+			continue
+		}
+		pat = filepath.ToSlash(pat)
+		pat = strings.TrimPrefix(pat, "./")
+
+		if strings.HasSuffix(pat, "/") {
+			dirPrefix := strings.TrimSuffix(pat, "/")
+			if dirPrefix != "" && (trimmed == dirPrefix || strings.HasPrefix(trimmed, dirPrefix+"/")) {
+				return true
+			}
+			continue
+		}
+		if strings.HasSuffix(pat, "/**") {
+			dirPrefix := strings.TrimSuffix(pat, "/**")
+			if dirPrefix == "" || trimmed == dirPrefix || strings.HasPrefix(trimmed, dirPrefix+"/") {
+				return true
+			}
+			continue
+		}
+
+		if !strings.Contains(pat, "/") {
+			if isDir {
+				if pat == trimmed {
+					return true
+				}
+				continue
+			}
+			if ok, _ := path.Match(pat, trimmed); ok {
+				return true
+			}
+			if ok, _ := path.Match(pat, path.Base(trimmed)); ok {
+				return true
+			}
+			continue
+		}
+
+		if matchPathSegments(strings.Split(pat, "/"), strings.Split(trimmed, "/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchPathSegments(patSegs, pathSegs []string) bool {
+	if len(patSegs) == 0 {
+		return len(pathSegs) == 0
+	}
+	if patSegs[0] == "**" {
+		// Match zero segments or consume one segment and keep **.
+		if matchPathSegments(patSegs[1:], pathSegs) {
+			return true
+		}
+		if len(pathSegs) > 0 {
+			return matchPathSegments(patSegs, pathSegs[1:])
+		}
+		return false
+	}
+	if len(pathSegs) == 0 {
+		return false
+	}
+	ok, err := path.Match(patSegs[0], pathSegs[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchPathSegments(patSegs[1:], pathSegs[1:])
 }

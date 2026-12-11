@@ -49,6 +49,7 @@ type WorktreeConfig struct {
 	PortStep     int      `json:"port_step,omitempty"`     // default 10
 	CopyEnv      []string `json:"copy_env,omitempty"`      // default [".env", ".env.local"]
 	IgnoreEnv    []string `json:"ignore_env,omitempty"`    // default [".env.production", ".env.prod"]
+	DirtyIgnore  []string `json:"dirty_ignore,omitempty"`  // optional glob patterns ignored by auto main-repo dirty check (e.g. ["plans/**", "*.org"])
 	APFSClone    *bool    `json:"apfs_clone,omitempty"`    // default true
 	AutoSetup    *bool    `json:"auto_setup,omitempty"`    // default true
 }
@@ -264,6 +265,9 @@ func (c *Config) GetWorktreeConfig() WorktreeConfig {
 	}
 	if len(wt.IgnoreEnv) == 0 {
 		wt.IgnoreEnv = cloneStrings(def.IgnoreEnv)
+	}
+	if len(wt.DirtyIgnore) > 0 {
+		wt.DirtyIgnore = cloneStrings(wt.DirtyIgnore)
 	}
 	if wt.APFSClone == nil {
 		wt.APFSClone = boolPtr(true)

@@ -35,18 +35,19 @@ func newTaskCmd() *cobra.Command {
 
 func newTaskStartCmd() *cobra.Command {
 	var (
-		projectName  string
-		taskSlug     string
-		agentName    string
-		modelName    string
-		prompt       string
-		engineName   string
-		worktreeFlag string
-		noWorktree   bool
-		baseRef      string
-		branchName   string
-		force        bool
-		dryRun       bool
+		projectName    string
+		taskSlug       string
+		agentName      string
+		modelName      string
+		prompt         string
+		engineName     string
+		worktreeFlag   string
+		noWorktree     bool
+		allowDirtyMain bool
+		baseRef        string
+		branchName     string
+		force          bool
+		dryRun         bool
 	)
 
 	cmd := &cobra.Command{
@@ -67,9 +68,10 @@ func newTaskStartCmd() *cobra.Command {
 				AgentFlag:    agentName,
 				ModelFlag:    modelName,
 				EngineFlag:   engineName,
-				WorktreeFlag: worktreeFlag,
-				NoWorktree:   noWorktree,
-				BaseRef:      baseRef,
+				WorktreeFlag:   worktreeFlag,
+				NoWorktree:     noWorktree,
+				AllowDirtyMain: allowDirtyMain,
+				BaseRef:        baseRef,
 				Branch:       branchName,
 				Force:        force,
 				DryRun:       dryRun,
@@ -91,7 +93,8 @@ func newTaskStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 	cmd.Flags().StringVar(&worktreeFlag, "worktree", "", "Worktree routing mode: auto, always, or never (bare --worktree equals always)")
 	cmd.Flags().Lookup("worktree").NoOptDefVal = "always"
-	cmd.Flags().BoolVar(&noWorktree, "no-worktree", false, "Shorthand for --worktree=never (always run on main repo)")
+	cmd.Flags().BoolVar(&noWorktree, "no-worktree", false, "Shorthand for --worktree=never (run on main repo; still refuses if another active task occupies main)")
+	cmd.Flags().BoolVar(&allowDirtyMain, "allow-dirty-main", false, "In auto mode, allow running on main repo despite uncommitted changes when no active task or in-progress git op blocks main")
 	cmd.Flags().StringVar(&baseRef, "base", "", "Base branch, tag, or commit when creating a worktree")
 	cmd.Flags().StringVar(&branchName, "branch", "", "Branch name for the new worktree (default: <branch_prefix><slug>)")
 	cmd.Flags().BoolVar(&force, "force", false, "Bypass candidate duplicate guard and start a new task tab")

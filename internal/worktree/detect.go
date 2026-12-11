@@ -14,15 +14,38 @@ import (
 	"github.com/tortoise10h/buddy/internal/state"
 )
 
-const defaultGitInspectTimeout = 2 * time.Second
+const (
+	defaultGitInspectTimeout = 2 * time.Second
+	defaultMaxDiffBytes      = 4096
+)
+
+// DirtyEntry represents a single pending file from `git status --porcelain=v1`.
+type DirtyEntry struct {
+	Status    string `json:"status"`
+	Path      string `json:"path"`
+	Untracked bool   `json:"untracked,omitempty"`
+	Staged    bool   `json:"staged,omitempty"`
+	Unstaged  bool   `json:"unstaged,omitempty"`
+}
+
+// DirtyDiffSummary captures bounded read-only status and diff context for evaluating
+// whether pending changes in the main repo are related to a new task.
+type DirtyDiffSummary struct {
+	StatusShort string       `json:"status_short,omitempty"`
+	Entries     []DirtyEntry `json:"entries,omitempty"`
+	DiffStat    string       `json:"diff_stat,omitempty"`
+	DiffExcerpt string       `json:"diff_excerpt,omitempty"`
+	Truncated   bool         `json:"truncated,omitempty"`
+}
 
 // RepoInspection summarizes git cleanliness and state for a repository checkout.
 type RepoInspection struct {
-	IsGitRepo     bool     `json:"is_git_repo"`
-	IsDirty       bool     `json:"is_dirty"`
-	DirtyFiles    []string `json:"dirty_files,omitempty"`
-	InProgressOp  string   `json:"in_progress_op,omitempty"`
-	CurrentBranch string   `json:"current_branch,omitempty"`
+	IsGitRepo     bool         `json:"is_git_repo"`
+	IsDirty       bool         `json:"is_dirty"`
+	DirtyFiles    []string     `json:"dirty_files,omitempty"`
+	DirtyEntries  []DirtyEntry `json:"dirty_entries,omitempty"`
+	InProgressOp  string       `json:"in_progress_op,omitempty"`
+	CurrentBranch string       `json:"current_branch,omitempty"`
 }
 
 // MainRepoOccupancy reports active tasks and untracked tabs currently occupying the main checkout.
@@ -93,11 +116,12 @@ func InspectMainRepo(ctx context.Context, repoPath string) RepoInspection {
 		info.CurrentBranch = strings.TrimSpace(branchOut)
 	}
 
-	if statusOut, sErr := runGit(inspectCtx, repoPath, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"); sErr == nil {
-		dirty := parsePorcelainFiles(statusOut)
-		if len(dirty) > 0 {
+	if statusOut, sErr := runGit(inspectCtx, repoPath, "-c", "core.quotePath=false", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"); sErr == nil {
+		entries := parsePorcelainEntries(statusOut)
+		if len(entries) > 0 {
 			info.IsDirty = true
-			info.DirtyFiles = dirty
+			info.DirtyEntries = entries
+			info.DirtyFiles = extractDirtyPaths(entries)
 		}
 	}
 
@@ -112,20 +136,146 @@ func InspectMainRepo(ctx context.Context, repoPath string) RepoInspection {
 	return info
 }
 
-func parsePorcelainFiles(raw string) []string {
-	var files []string
+// InspectDirtyDiff gathers bounded, read-only status and tracked diff details for repoPath.
+// Untracked file contents are intentionally not read; only their paths/status appear in Entries/StatusShort.
+func InspectDirtyDiff(ctx context.Context, repoPath string, maxDiffBytes int) DirtyDiffSummary {
+	if strings.TrimSpace(repoPath) == "" {
+		return DirtyDiffSummary{}
+	}
+	if maxDiffBytes <= 0 {
+		maxDiffBytes = defaultMaxDiffBytes
+	}
+	inspectCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var summary DirtyDiffSummary
+	statusOut, sErr := runGit(inspectCtx, repoPath, "-c", "core.quotePath=false", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal")
+	if sErr != nil {
+		return summary
+	}
+	summary.StatusShort = strings.TrimRight(statusOut, "\r\n")
+	summary.Entries = parsePorcelainEntries(statusOut)
+	if len(summary.Entries) == 0 {
+		return summary
+	}
+
+	var hasUnstaged, hasStaged bool
+	for _, e := range summary.Entries {
+		if e.Unstaged {
+			hasUnstaged = true
+		}
+		if e.Staged {
+			hasStaged = true
+		}
+	}
+
+	var statParts []string
+	if hasUnstaged {
+		if out, err := runGit(inspectCtx, repoPath, "--no-optional-locks", "diff", "--no-color", "--stat"); err == nil {
+			if trimmed := strings.TrimSpace(out); trimmed != "" {
+				if hasStaged {
+					statParts = append(statParts, "[unstaged]\n"+trimmed)
+				} else {
+					statParts = append(statParts, trimmed)
+				}
+			}
+		}
+	}
+	if hasStaged {
+		if out, err := runGit(inspectCtx, repoPath, "--no-optional-locks", "diff", "--cached", "--no-color", "--stat"); err == nil {
+			if trimmed := strings.TrimSpace(out); trimmed != "" {
+				if hasUnstaged {
+					statParts = append(statParts, "[staged]\n"+trimmed)
+				} else {
+					statParts = append(statParts, trimmed)
+				}
+			}
+		}
+	}
+	summary.DiffStat = strings.Join(statParts, "\n\n")
+
+	var diffParts []string
+	if hasUnstaged {
+		if out, err := runGit(inspectCtx, repoPath, "--no-optional-locks", "diff", "--no-color", "--unified=3"); err == nil {
+			if trimmed := strings.TrimSpace(out); trimmed != "" {
+				if hasStaged {
+					diffParts = append(diffParts, "# unstaged diff\n"+trimmed)
+				} else {
+					diffParts = append(diffParts, trimmed)
+				}
+			}
+		}
+	}
+	if hasStaged {
+		if out, err := runGit(inspectCtx, repoPath, "--no-optional-locks", "diff", "--cached", "--no-color", "--unified=3"); err == nil {
+			if trimmed := strings.TrimSpace(out); trimmed != "" {
+				if hasUnstaged {
+					diffParts = append(diffParts, "# staged diff\n"+trimmed)
+				} else {
+					diffParts = append(diffParts, trimmed)
+				}
+			}
+		}
+	}
+
+	combinedDiff := strings.Join(diffParts, "\n\n")
+	if len(combinedDiff) > maxDiffBytes {
+		summary.DiffExcerpt = combinedDiff[:maxDiffBytes]
+		summary.Truncated = true
+	} else {
+		summary.DiffExcerpt = combinedDiff
+	}
+
+	return summary
+}
+
+func parsePorcelainEntries(raw string) []DirtyEntry {
+	var entries []DirtyEntry
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		if len(line) >= 3 {
-			files = append(files, strings.TrimSpace(line[3:]))
+			xy := line[:2]
+			path := strings.TrimSpace(line[3:])
+			if path == "" {
+				continue
+			}
+			x, y := xy[0], xy[1]
+			untracked := xy == "??"
+			staged := !untracked && x != ' ' && x != '?' && x != '!'
+			unstaged := !untracked && y != ' ' && y != '?' && y != '!'
+			entries = append(entries, DirtyEntry{
+				Status:    xy,
+				Path:      path,
+				Untracked: untracked,
+				Staged:    staged,
+				Unstaged:  unstaged,
+			})
 		} else {
-			files = append(files, strings.TrimSpace(line))
+			entries = append(entries, DirtyEntry{
+				Status: "??",
+				Path:   strings.TrimSpace(line),
+			})
 		}
 	}
+	return entries
+}
+
+func extractDirtyPaths(entries []DirtyEntry) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	files := make([]string, 0, len(entries))
+	for _, e := range entries {
+		files = append(files, e.Path)
+	}
 	return files
+}
+
+func parsePorcelainFiles(raw string) []string {
+	return extractDirtyPaths(parsePorcelainEntries(raw))
 }
 
 func detectInProgressGitOp(gitDir string) string {

@@ -26,6 +26,7 @@ type dispatchFlowInput struct {
 	EngineFlag     string
 	WorktreeFlag   string
 	NoWorktree     bool
+	AllowDirtyMain bool
 	BaseRef        string
 	Branch         string
 	Force          bool
@@ -108,6 +109,9 @@ func executeTaskDispatch(ctx context.Context, in dispatchFlowInput) (*dispatchFl
 	if err != nil {
 		return nil, err
 	}
+	if in.AllowDirtyMain && mode == worktree.ModeAlways && strings.TrimSpace(in.WorktreeFlag) != "" {
+		return nil, fmt.Errorf("conflicting flags: --allow-dirty-main cannot be combined with --worktree=%s", in.WorktreeFlag)
+	}
 
 	// Determine engine worktree capability
 	wtCap := engine.WorktreeManagedByBuddy
@@ -118,25 +122,32 @@ func executeTaskDispatch(ctx context.Context, in dispatchFlowInput) (*dispatchFl
 	// 7. Dry-run path: evaluate without locking or mutating disk/state
 	if in.DryRun {
 		decision, err := worktree.DecideRoute(ctx, worktree.RouteInput{
-			Mode:         mode,
-			State:        st,
-			ProjectName:  projName,
-			MainRepoPath: projPath,
+			Mode:           mode,
+			State:          st,
+			ProjectName:    projName,
+			MainRepoPath:   projPath,
+			AllowDirtyMain: in.AllowDirtyMain,
+			DirtyIgnore:    wtCfg.DirtyIgnore,
 		})
 		if err != nil {
 			return nil, err
 		}
+		if len(decision.DirtyFiles) > 0 || len(decision.IgnoredDirtyFiles) > 0 {
+			summary := worktree.InspectDirtyDiff(ctx, projPath, 0)
+			decision.DirtySummary = &summary
+		}
 
 		plan := map[string]any{
-			"status":   "dry_run",
-			"dry_run":  true,
-			"project":  projName,
-			"task":     slug,
-			"engine":   engineName,
-			"agent":    resolved.AgentLabel,
-			"routing":  decision,
-			"cwd":      projPath,
-			"strategy": string(wtCap),
+			"status":               "dry_run",
+			"dry_run":              true,
+			"project":              projName,
+			"task":                 slug,
+			"engine":               engineName,
+			"agent":                resolved.AgentLabel,
+			"routing":              decision,
+			"can_allow_dirty_main": decision.Reason == "main_dirty",
+			"cwd":                  projPath,
+			"strategy":             string(wtCap),
 		}
 		if resolved.Model != "" {
 			plan["model"] = resolved.Model
@@ -205,10 +216,12 @@ func executeTaskDispatch(ctx context.Context, in dispatchFlowInput) (*dispatchFl
 
 		var decErr error
 		decision, decErr = worktree.DecideRoute(ctx, worktree.RouteInput{
-			Mode:         mode,
-			State:        st,
-			ProjectName:  projName,
-			MainRepoPath: projPath,
+			Mode:           mode,
+			State:          st,
+			ProjectName:    projName,
+			MainRepoPath:   projPath,
+			AllowDirtyMain: in.AllowDirtyMain,
+			DirtyIgnore:    wtCfg.DirtyIgnore,
 		})
 		if decErr != nil {
 			return decErr

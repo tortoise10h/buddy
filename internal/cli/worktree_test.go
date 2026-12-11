@@ -613,3 +613,223 @@ Add configurable auto-refresh polling interval to the main dashboard view.
 		t.Fatalf("expected true same-feature lead overlap to trigger candidate collision, got: %v", err)
 	}
 }
+
+func TestWorktreeCheck_CleanDirtyIgnoredAndBusy(t *testing.T) {
+	clearAllHostSignals(t)
+	buddyDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", buddyDir)
+	t.Setenv("BUDDY_ENGINE", "rex")
+
+	projectsRoot := t.TempDir()
+	repoDir := filepath.Join(projectsRoot, "docnotate")
+	initCLIGitRepo(t, repoDir)
+
+	cfg := config.DefaultConfig()
+	cfg.ProjectsRoots = []string{projectsRoot}
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	runCheck := func() map[string]any {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := newWorktreeCheckCmd()
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{"-p", "docnotate", "--no-sync"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("worktree check failed: %v", err)
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("invalid json: %v\n%s", err, out.String())
+		}
+		return resp
+	}
+
+	// 1. Clean idle repo.
+	resp1 := runCheck()
+	if resp1["can_allow_dirty_main"] != false {
+		t.Fatalf("expected can_allow_dirty_main=false on clean repo, got %v", resp1["can_allow_dirty_main"])
+	}
+	routing1 := resp1["routing"].(map[string]any)
+	if routing1["target"] != "main" || routing1["reason"] != "main_clean_idle" {
+		t.Fatalf("unexpected clean routing: %+v", routing1)
+	}
+
+	// 2. Dirty idle repo (tracked README edit + untracked plans/spec.org).
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# app\nunrelated note\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "plans"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "plans", "spec.org"), []byte("* draft\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	resp2 := runCheck()
+	if resp2["can_allow_dirty_main"] != true {
+		t.Fatalf("expected can_allow_dirty_main=true on idle dirty repo, got %v", resp2["can_allow_dirty_main"])
+	}
+	routing2 := resp2["routing"].(map[string]any)
+	if routing2["reason"] != "main_dirty" {
+		t.Fatalf("routing.reason = %v, want main_dirty", routing2["reason"])
+	}
+	summary2, ok := routing2["dirty_summary"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected dirty_summary in routing, got %+v", routing2)
+	}
+	if !strings.Contains(summary2["status_short"].(string), "README.md") ||
+		!strings.Contains(summary2["diff_excerpt"].(string), "unrelated note") {
+		t.Fatalf("dirty_summary missing status or diff excerpt: %+v", summary2)
+	}
+
+	// 3. Configure worktree.dirty_ignore to cover both README.md and plans/** -> routes directly to main.
+	cfg.Worktree.DirtyIgnore = []string{"README.md", "plans/**"}
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	resp3 := runCheck()
+	if resp3["can_allow_dirty_main"] != false {
+		t.Fatalf("expected can_allow_dirty_main=false when all dirty files already ignored, got %v", resp3["can_allow_dirty_main"])
+	}
+	routing3 := resp3["routing"].(map[string]any)
+	if routing3["target"] != "main" || routing3["reason"] != "main_idle_dirty_ignored" {
+		t.Fatalf("unexpected dirty_ignore routing: %+v", routing3)
+	}
+
+	// 4. Reset dirty_ignore and add an active main task -> can_allow_dirty_main must be false.
+	cfg.Worktree.DirtyIgnore = nil
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	_ = state.MutateStateForEngine("rex", func(s *state.State) error {
+		s.RecordTask("docnotate", repoDir, "sess_1", "docnotate", state.TaskState{
+			TaskSlug: "active-work",
+			Cwd:      repoDir,
+			Status:   "running",
+		})
+		return nil
+	})
+	resp4 := runCheck()
+	if resp4["can_allow_dirty_main"] != false {
+		t.Fatalf("expected can_allow_dirty_main=false when main is occupied, got %v", resp4["can_allow_dirty_main"])
+	}
+	routing4 := resp4["routing"].(map[string]any)
+	if routing4["reason"] != "main_active_and_dirty" {
+		t.Fatalf("routing.reason = %v, want main_active_and_dirty", routing4["reason"])
+	}
+}
+
+func TestDispatch_AllowDirtyMain_RunsOnMainWhenIdleAndIsolatesWhenBusy(t *testing.T) {
+	clearAllHostSignals(t)
+	buddyDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", buddyDir)
+	t.Setenv("BUDDY_ENGINE", "rex")
+
+	projectsRoot := t.TempDir()
+	repoDir := filepath.Join(projectsRoot, "docnotate")
+	initCLIGitRepo(t, repoDir)
+
+	// Unrelated uncommitted plan file in main repo.
+	if err := os.WriteFile(filepath.Join(repoDir, "notes.org"), []byte("* scratch notes\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ProjectsRoots = []string{projectsRoot}
+	cfg.Worktree.PortBase = 43400
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &recordingTerminalBackend{}
+	origReg := defaultRegistry
+	t.Cleanup(func() { defaultRegistry = origReg })
+	reg := engine.NewRegistry("rex")
+	reg.Register("rex", engine.NewTerminalEngine(rec, engine.WithReadinessTimeout(200*time.Millisecond)))
+	defaultRegistry = reg
+
+	// 0. Dry-run without --allow-dirty-main reports main_dirty + can_allow_dirty_main=true + dirty_summary.
+	var dryBuf bytes.Buffer
+	dryCmd := newDispatchCmd()
+	dryCmd.SetOut(&dryBuf)
+	dryCmd.SetErr(&dryBuf)
+	dryCmd.SetArgs([]string{"-p", "docnotate", "-t", "fix-nav", "-m", "fix navbar layout", "--dry-run"})
+	if err := dryCmd.Execute(); err != nil {
+		t.Fatalf("dry-run failed: %v", err)
+	}
+	var dryResp map[string]any
+	if err := json.Unmarshal(dryBuf.Bytes(), &dryResp); err != nil {
+		t.Fatalf("invalid dry-run json: %v\n%s", err, dryBuf.String())
+	}
+	if dryResp["can_allow_dirty_main"] != true {
+		t.Fatalf("expected dry-run can_allow_dirty_main=true, got %v", dryResp["can_allow_dirty_main"])
+	}
+	dryRouting := dryResp["routing"].(map[string]any)
+	if dryRouting["reason"] != "main_dirty" || dryRouting["dirty_summary"] == nil {
+		t.Fatalf("expected main_dirty with dirty_summary, got %+v", dryRouting)
+	}
+
+	// 1. Conflicting --worktree=always + --allow-dirty-main returns error.
+	conflictCmd := newDispatchCmd()
+	conflictCmd.SetArgs([]string{"-p", "docnotate", "-t", "fix-nav", "-m", "fix navbar", "--worktree=always", "--allow-dirty-main"})
+	if err := conflictCmd.Execute(); err == nil || !strings.Contains(err.Error(), "conflicting flags") {
+		t.Fatalf("expected conflicting flags error, got: %v", err)
+	}
+
+	// 2. First dispatch with --allow-dirty-main on idle dirty main -> lands on MAIN repo.
+	var buf1 bytes.Buffer
+	cmd1 := newDispatchCmd()
+	cmd1.SetOut(&buf1)
+	cmd1.SetErr(&buf1)
+	cmd1.SetArgs([]string{"-p", "docnotate", "-t", "fix-nav", "-m", "fix navbar layout", "--allow-dirty-main"})
+	if err := cmd1.Execute(); err != nil {
+		t.Fatalf("first dispatch --allow-dirty-main failed: %v", err)
+	}
+	var resp1 map[string]any
+	if err := json.Unmarshal(buf1.Bytes(), &resp1); err != nil {
+		t.Fatalf("invalid json resp1: %v\n%s", err, buf1.String())
+	}
+	if !worktree.SamePath(resp1["cwd"].(string), repoDir) {
+		t.Fatalf("task 1 cwd = %q, want main repo %q", resp1["cwd"], repoDir)
+	}
+	if _, hasWT := resp1["worktree_path"]; hasWT {
+		t.Fatalf("expected task 1 to run on main without worktree_path, got %v", resp1["worktree_path"])
+	}
+	routing1 := resp1["routing"].(map[string]any)
+	if routing1["reason"] != "main_idle_dirty_allowed" {
+		t.Fatalf("task 1 routing.reason = %v, want main_idle_dirty_allowed", routing1["reason"])
+	}
+
+	// 3. Second concurrent dispatch ALSO passing --allow-dirty-main -> MUST still isolate into a worktree!
+	var buf2 bytes.Buffer
+	cmd2 := newDispatchCmd()
+	cmd2.SetOut(&buf2)
+	cmd2.SetErr(&buf2)
+	cmd2.SetArgs([]string{"-p", "docnotate", "-t", "billing-ui", "-m", "build billing settings page", "--allow-dirty-main"})
+	if err := cmd2.Execute(); err != nil {
+		t.Fatalf("second dispatch --allow-dirty-main failed: %v", err)
+	}
+	var resp2 map[string]any
+	if err := json.Unmarshal(buf2.Bytes(), &resp2); err != nil {
+		t.Fatalf("invalid json resp2: %v\n%s", err, buf2.String())
+	}
+	wantWT := filepath.Join(buddyDir, "worktree", "docnotate", "billing-ui")
+	gotWT, _ := resp2["worktree_path"].(string)
+	if !worktree.SamePath(gotWT, wantWT) {
+		t.Fatalf("task 2 worktree_path = %q, want %q", gotWT, wantWT)
+	}
+	routing2 := resp2["routing"].(map[string]any)
+	if routing2["reason"] != "main_active_task" {
+		t.Fatalf("task 2 routing.reason = %v, want main_active_task", routing2["reason"])
+	}
+
+	// 4. --no-worktree while task 1 occupies main MUST fail rather than allowing two writers on main.
+	cmd3 := newDispatchCmd()
+	cmd3.SetArgs([]string{"-p", "docnotate", "-t", "search-box", "-m", "add search box", "--no-worktree"})
+	if err := cmd3.Execute(); err == nil || !strings.Contains(err.Error(), "occupied by active task") {
+		t.Fatalf("expected --no-worktree on occupied main to fail, got: %v", err)
+	}
+}
