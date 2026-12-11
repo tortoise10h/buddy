@@ -11,15 +11,16 @@ import (
 )
 
 type BatchTaskSpec struct {
-	Project  string `json:"project"`
-	Task     string `json:"task"`
-	Prompt   string `json:"prompt"`
-	Agent    string `json:"agent,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Engine   string `json:"engine,omitempty"`
-	Worktree string `json:"worktree,omitempty"`
-	Base     string `json:"base,omitempty"`
-	Branch   string `json:"branch,omitempty"`
+	Project        string `json:"project"`
+	Task           string `json:"task"`
+	Prompt         string `json:"prompt"`
+	Agent          string `json:"agent,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Engine         string `json:"engine,omitempty"`
+	Worktree       string `json:"worktree,omitempty"`
+	AllowDirtyMain bool   `json:"allow_dirty_main,omitempty"`
+	Base           string `json:"base,omitempty"`
+	Branch         string `json:"branch,omitempty"`
 }
 
 type BatchTaskResult struct {
@@ -88,6 +89,7 @@ func newBatchCmd() *cobra.Command {
 					ModelFlag:      spec.Model,
 					EngineFlag:     spec.Engine,
 					WorktreeFlag:   spec.Worktree,
+					AllowDirtyMain: spec.AllowDirtyMain,
 					BaseRef:        spec.Base,
 					Branch:         spec.Branch,
 					SkipCollisions: true,

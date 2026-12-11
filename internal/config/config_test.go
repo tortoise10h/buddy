@@ -306,3 +306,35 @@ func TestConfig_HerdrParityWithRex(t *testing.T) {
 		t.Errorf("legacy GetEffectiveWorkerAgent(herdr) = %q, want agy", got)
 	}
 }
+
+func TestConfig_WorktreeDirtyIgnorePersistence(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", tmpDir)
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if len(cfg.GetWorktreeConfig().DirtyIgnore) != 0 {
+		t.Fatalf("expected empty default dirty_ignore, got %v", cfg.GetWorktreeConfig().DirtyIgnore)
+	}
+
+	if err := cfg.SetPath("worktree.dirty_ignore", []string{"plans/**", "*.org"}); err != nil {
+		t.Fatalf("SetPath worktree.dirty_ignore failed: %v", err)
+	}
+
+	reloaded, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("reloaded LoadConfig failed: %v", err)
+	}
+	wtCfg := reloaded.GetWorktreeConfig()
+	if len(wtCfg.DirtyIgnore) != 2 || wtCfg.DirtyIgnore[0] != "plans/**" || wtCfg.DirtyIgnore[1] != "*.org" {
+		t.Fatalf("reloaded DirtyIgnore = %v, want [plans/** *.org]", wtCfg.DirtyIgnore)
+	}
+
+	// Ensure defensive clone from GetWorktreeConfig.
+	wtCfg.DirtyIgnore[0] = "mutated"
+	if reloaded.Worktree.DirtyIgnore[0] != "plans/**" {
+		t.Fatalf("GetWorktreeConfig returned shared slice backing array")
+	}
+}

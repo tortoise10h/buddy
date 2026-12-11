@@ -23,10 +23,87 @@ func newWorktreeCmd() *cobra.Command {
 		},
 	}
 
+	cmd.AddCommand(newWorktreeCheckCmd())
 	cmd.AddCommand(newWorktreeListCmd())
 	cmd.AddCommand(newWorktreeSetupCmd())
 	cmd.AddCommand(newWorktreeRemoveCmd())
 	cmd.AddCommand(newWorktreePruneCmd())
+
+	return cmd
+}
+
+func newWorktreeCheckCmd() *cobra.Command {
+	var (
+		projectName  string
+		engineName   string
+		maxDiffBytes int
+		noSync       bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "check",
+		Short: "Inspect main repo occupancy, pending changes, and tracked diff summary for routing",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(projectName) == "" {
+				return fmt.Errorf("missing required --project (-p) argument")
+			}
+
+			cfg, err := config.LoadConfig()
+			if err != nil {
+				return err
+			}
+			wtCfg := cfg.GetWorktreeConfig()
+
+			engName := resolveActiveEngine(engineName)
+			if !noSync {
+				reconcileActiveIfStale(cmd.Context(), engName, defaultSyncTTL)
+			}
+
+			st, err := state.LoadStateForEngine(engName)
+			if err != nil {
+				return err
+			}
+
+			projName, projPath, err := project.ResolveProject(projectName, cfg, st)
+			if err != nil {
+				if p, findErr := st.FindProject(projectName); findErr == nil {
+					projName = p.Name
+					projPath = p.ProjectPath
+				} else {
+					return err
+				}
+			}
+
+			decision, err := worktree.DecideRoute(cmd.Context(), worktree.RouteInput{
+				Mode:         worktree.ModeAuto,
+				State:        st,
+				ProjectName:  projName,
+				MainRepoPath: projPath,
+				DirtyIgnore:  wtCfg.DirtyIgnore,
+			})
+			if err != nil {
+				return err
+			}
+
+			if len(decision.DirtyFiles) > 0 || len(decision.IgnoredDirtyFiles) > 0 {
+				summary := worktree.InspectDirtyDiff(cmd.Context(), projPath, maxDiffBytes)
+				decision.DirtySummary = &summary
+			}
+
+			return encodePrettyJSON(cmd.OutOrStdout(), map[string]any{
+				"project":              projName,
+				"repo_path":            projPath,
+				"engine":               engName,
+				"can_allow_dirty_main": decision.Reason == "main_dirty",
+				"routing":              decision,
+			})
+		},
+	}
+
+	cmd.Flags().StringVarP(&projectName, "project", "p", "", "Project name or directory path")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
+	cmd.Flags().IntVar(&maxDiffBytes, "max-diff-bytes", 4096, "Maximum bytes of tracked git diff excerpt to include")
+	cmd.Flags().BoolVar(&noSync, "no-sync", false, "Skip automatic live-pane reconciliation before checking occupancy")
 
 	return cmd
 }
