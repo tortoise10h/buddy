@@ -89,7 +89,7 @@ type ConfigFormState struct {
 	// Environment probe context (read-only during form)
 	Probe *ProbeResult
 
-	// Previously saved config values (used to mark "(current)" on existing choices)
+	// Previously saved config values (used to mark "[current]" on existing choices)
 	CurrentDefaultEngine     string
 	CurrentOrchestratorAgent string
 	CurrentWorkerAgent       string

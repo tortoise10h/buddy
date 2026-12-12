@@ -10,7 +10,17 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 )
+
+var currentBadgeStyle = lipgloss.NewStyle().Bold(true)
+
+func currentMarker(styled bool) string {
+	if !styled {
+		return "[current]"
+	}
+	return currentBadgeStyle.Render("[current]")
+}
 
 // HuhPrompter implements Prompter using charm.land/huh/v2.
 type HuhPrompter struct {
@@ -108,11 +118,12 @@ func (p *HuhPrompter) Note(ctx context.Context, req NoteReq) error {
 
 func (p *HuhPrompter) Select(ctx context.Context, req SelectReq) (string, error) {
 	val := req.Default
+	styled := !p.accessible
 	opts := make([]huh.Option[string], 0, len(req.Options))
 	for _, o := range req.Options {
 		label := o.Label
-		if req.Default != "" && o.Value == req.Default && !strings.Contains(label, "(current)") {
-			label += " (current)"
+		if req.Default != "" && o.Value == req.Default && !strings.Contains(label, "[current]") {
+			label += " " + currentMarker(styled)
 		}
 		opts = append(opts, huh.NewOption(label, o.Value))
 	}
@@ -383,9 +394,10 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 	}
 
 	totalSteps, platformStep, configStep, advancedStep := computeFormSteps(st)
+	styled := !p.accessible
 
 	// Platforms / Engines multi-select (rex, herdr, opencode, t3)
-	platformOpts := buildPlatformOptions(st.Probe, st.SelectedEngines, st.CurrentDefaultEngine)
+	platformOpts := buildPlatformOptions(st.Probe, st.SelectedEngines, st.CurrentDefaultEngine, styled)
 	groupPlatforms := huh.NewGroup(
 		huh.NewMultiSelect[string]().
 			Title(stepTitle(platformStep, totalSteps, "Platforms")).
@@ -406,12 +418,12 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 		huh.NewSelect[string]().
 			Title(stepTitle(configStep, totalSteps, "Terminal orchestrator agent")).
 			Description("Runs the Buddy Control Tower when you invoke `buddy`.").
-			Options(buildHarnessOptions(st.Probe, st.OrchestratorAgent, st.CurrentOrchestratorAgent)...).
+			Options(buildHarnessOptions(st.Probe, st.OrchestratorAgent, st.CurrentOrchestratorAgent, styled)...).
 			Value(&st.OrchestratorAgent),
 		huh.NewSelect[string]().
 			Title(stepTitle(configStep, totalSteps, "Terminal worker agent")).
 			Description("Default agent for new Rex/Herdr task tabs (`buddy-ctl dispatch`).").
-			Options(buildHarnessOptions(st.Probe, st.WorkerAgent, st.CurrentWorkerAgent)...).
+			Options(buildHarnessOptions(st.Probe, st.WorkerAgent, st.CurrentWorkerAgent, styled)...).
 			Value(&st.WorkerAgent),
 	).WithHideFunc(func() bool { return !showTerminal() })
 
@@ -514,7 +526,7 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 	)
 }
 
-func buildPlatformOptions(probe *ProbeResult, selected []string, currentDefault string) []huh.Option[string] {
+func buildPlatformOptions(probe *ProbeResult, selected []string, currentDefault string, styled bool) []huh.Option[string] {
 	selSet := make(map[string]bool, len(selected))
 	for _, s := range selected {
 		selSet[s] = true
@@ -532,7 +544,7 @@ func buildPlatformOptions(probe *ProbeResult, selected []string, currentDefault 
 
 	withCurrent := func(val, label string) string {
 		if currentDefault != "" && val == currentDefault {
-			return label + " (current)"
+			return label + " " + currentMarker(styled)
 		}
 		return label
 	}
@@ -563,13 +575,13 @@ func openCodeGroupDescription(probe *ProbeResult) string {
 	return "Format: <provider>/<model> (press Enter to use OpenCode server default)."
 }
 
-func buildHarnessOptions(probe *ProbeResult, selected, configured string) []huh.Option[string] {
+func buildHarnessOptions(probe *ProbeResult, selected, configured string, styled bool) []huh.Option[string] {
 	var opts []huh.Option[string]
 	seen := make(map[string]bool)
 
 	suffix := func(h string) string {
 		if configured != "" && h == configured {
-			return " (current)"
+			return " " + currentMarker(styled)
 		}
 		return ""
 	}
@@ -593,13 +605,13 @@ func buildHarnessOptions(probe *ProbeResult, selected, configured string) []huh.
 	if selected != "" && selected != CustomSentinel && !seen[selected] {
 		tag := " (configured)"
 		if configured != "" && selected == configured {
-			tag = " (current)"
+			tag = " " + currentMarker(styled)
 		}
 		opts = append(opts, huh.NewOption(selected+tag, selected))
 		seen[selected] = true
 	}
 	if configured != "" && configured != CustomSentinel && !seen[configured] {
-		opts = append(opts, huh.NewOption(configured+" (current)", configured))
+		opts = append(opts, huh.NewOption(configured+" "+currentMarker(styled), configured))
 	}
 
 	opts = append(opts, huh.NewOption("Custom harness...", CustomSentinel))
