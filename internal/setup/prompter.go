@@ -77,13 +77,22 @@ type NoteReq struct {
 // so WithHideFunc predicates react immediately as the user navigates (incl. Shift+Tab).
 type ConfigFormState struct {
 	// Scope controls (for --only <section> and --skip-skills)
+	ShowProjects bool
 	ShowEngines  bool
 	ShowAgents   bool
 	ShowSkills   bool
 	ShowAdvanced bool
 
+	// Step numbering metadata (0 means use default 5-step setup numbering)
+	TotalSteps int
+
 	// Environment probe context (read-only during form)
 	Probe *ProbeResult
+
+	// Previously saved config values (used to mark "(current)" on existing choices)
+	CurrentDefaultEngine     string
+	CurrentOrchestratorAgent string
+	CurrentWorkerAgent       string
 
 	// Step 2: Selected platforms (subset of rex, herdr, opencode, t3)
 	SelectedEngines []string

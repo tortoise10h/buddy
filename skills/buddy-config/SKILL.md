@@ -82,13 +82,16 @@ buddy-ctl config set engines.rex.worker_agent agy
 buddy-ctl config set engines.herdr.worker_agent pi
 ```
 
-Or run the setup wizard for just the agents section:
+Or launch the interactive configuration TUI (scoped to Buddy settings without re-provisioning skills or hooks):
 
 ```sh
-# Interactive wizard (agents only)
-buddy-ctl setup --only agents
+# Interactive TUI (engines & agents)
+buddy-ctl config tui
+buddy-ctl config tui --only agents
+buddy-ctl config tui --only projects,engines,agents
 
-# Non-interactive
+# Full setup wizard (agents only) or non-interactive setup
+buddy-ctl setup --only agents
 buddy-ctl setup --yes --only agents --orchestrator-agent agy --worker-agent agy
 ```
 

@@ -110,7 +110,11 @@ func (p *HuhPrompter) Select(ctx context.Context, req SelectReq) (string, error)
 	val := req.Default
 	opts := make([]huh.Option[string], 0, len(req.Options))
 	for _, o := range req.Options {
-		opts = append(opts, huh.NewOption(o.Label, o.Value))
+		label := o.Label
+		if req.Default != "" && o.Value == req.Default && !strings.Contains(label, "(current)") {
+			label += " (current)"
+		}
+		opts = append(opts, huh.NewOption(label, o.Value))
 	}
 	sel := huh.NewSelect[string]().
 		Title(req.Title).
@@ -320,8 +324,50 @@ func (p *HuhPrompter) Confirm(ctx context.Context, req ConfirmReq) (bool, error)
 	return val, nil
 }
 
+func stepTitle(step, total int, label string) string {
+	if total <= 1 {
+		return label
+	}
+	return fmt.Sprintf("Step %d/%d · %s", step, total, label)
+}
+
+func computeFormSteps(st *ConfigFormState) (total, platformStep, configStep, advancedStep int) {
+	if st == nil {
+		return 5, 2, 3, 4
+	}
+	// Full setup wizard (no --only filter): preserve canonical 5-step numbering.
+	if st.TotalSteps == 5 || (st.ShowProjects && st.ShowEngines && st.ShowAgents && st.ShowAdvanced) {
+		return 5, 2, 3, 4
+	}
+
+	step := 0
+	if st.ShowProjects {
+		step++
+	}
+	if st.ShowEngines {
+		step++
+		platformStep = step
+	}
+	if st.ShowEngines || st.ShowAgents {
+		step++
+		configStep = step
+	}
+	if st.ShowAdvanced || st.ShowSkills {
+		step++
+		advancedStep = step
+	}
+	total = step
+	if st.TotalSteps > total {
+		total = st.TotalSteps
+	}
+	return total, platformStep, configStep, advancedStep
+}
+
 func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) error {
 	showTerminal := func() bool {
+		if st.ShowAgents && !st.ShowEngines {
+			return true
+		}
 		return (st.ShowAgents || st.ShowEngines) && (st.HasSelectedEngine("rex") || st.HasSelectedEngine("herdr"))
 	}
 	showOpenCode := func() bool {
@@ -336,11 +382,13 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 		return nil
 	}
 
-	// Step 2: Platforms / Engines multi-select (rex, herdr, opencode, t3)
-	platformOpts := buildPlatformOptions(st.Probe, st.SelectedEngines)
+	totalSteps, platformStep, configStep, advancedStep := computeFormSteps(st)
+
+	// Platforms / Engines multi-select (rex, herdr, opencode, t3)
+	platformOpts := buildPlatformOptions(st.Probe, st.SelectedEngines, st.CurrentDefaultEngine)
 	groupPlatforms := huh.NewGroup(
 		huh.NewMultiSelect[string]().
-			Title("Step 2/5 · Platforms").
+			Title(stepTitle(platformStep, totalSteps, "Platforms")).
 			Description("Space to toggle platforms, Enter to confirm.").
 			Options(platformOpts...).
 			Height(multiSelectHeight(len(platformOpts), true)).
@@ -353,17 +401,17 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 			}),
 	).WithHideFunc(func() bool { return !st.ShowEngines })
 
-	// Step 3a: Terminal config (ONLY if rex or herdr was selected in Step 2)
+	// Terminal config (ONLY if rex or herdr was selected, or --only agents)
 	groupTerminal := huh.NewGroup(
 		huh.NewSelect[string]().
-			Title("Step 3/5 · Terminal orchestrator agent").
+			Title(stepTitle(configStep, totalSteps, "Terminal orchestrator agent")).
 			Description("Runs the Buddy Control Tower when you invoke `buddy`.").
-			Options(buildHarnessOptions(st.Probe, st.OrchestratorAgent)...).
+			Options(buildHarnessOptions(st.Probe, st.OrchestratorAgent, st.CurrentOrchestratorAgent)...).
 			Value(&st.OrchestratorAgent),
 		huh.NewSelect[string]().
-			Title("Step 3/5 · Terminal worker agent").
+			Title(stepTitle(configStep, totalSteps, "Terminal worker agent")).
 			Description("Default agent for new Rex/Herdr task tabs (`buddy-ctl dispatch`).").
-			Options(buildHarnessOptions(st.Probe, st.WorkerAgent)...).
+			Options(buildHarnessOptions(st.Probe, st.WorkerAgent, st.CurrentWorkerAgent)...).
 			Value(&st.WorkerAgent),
 	).WithHideFunc(func() bool { return !showTerminal() })
 
@@ -387,30 +435,30 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 		return !showTerminal() || st.WorkerAgent != CustomSentinel
 	})
 
-	// Step 3b: OpenCode config (ONLY if opencode was selected in Step 2)
+	// OpenCode config (ONLY if opencode was selected)
 	groupOpenCode := huh.NewGroup(
 		huh.NewInput().
-			Title("Step 3/5 · OpenCode default worker model (optional)").
+			Title(stepTitle(configStep, totalSteps, "OpenCode default worker model (optional)")).
 			Description(openCodeGroupDescription(st.Probe)).
 			Placeholder("Leave empty to use OpenCode server default").
 			Value(&st.OpenCodeModel).
 			Validate(validateOptionalProviderModel),
 	).WithHideFunc(func() bool { return !showOpenCode() })
 
-	// Step 3c: T3 config (ONLY if t3 was selected in Step 2)
+	// T3 config (ONLY if t3 was selected)
 	groupT3 := huh.NewGroup(
 		huh.NewInput().
-			Title("Step 3/5 · T3 default worker model (optional)").
+			Title(stepTitle(configStep, totalSteps, "T3 default worker model (optional)")).
 			Description("Format: <provider>/<model>. Press Enter to skip and configure later.").
 			Placeholder("antigravity/gemini-3.8-flash-medium").
 			Value(&st.T3ModelSpec).
 			Validate(validateOptionalProviderModel),
 	).WithHideFunc(func() bool { return !showT3() })
 
-	// Step 4: Optional / Advanced Config confirm gate (default No)
+	// Optional / Advanced Config confirm gate (default No)
 	groupAdvancedGate := huh.NewGroup(
 		huh.NewConfirm().
-			Title("Step 4/5 · Configure optional / advanced settings?").
+			Title(stepTitle(advancedStep, totalSteps, "Configure optional / advanced settings?")).
 			Description("Desktop notifications (default: off) and agent skill targets (default: auto-detected).").
 			Affirmative("Yes, configure").
 			Negative("No, use defaults").
@@ -466,7 +514,7 @@ func (p *HuhPrompter) RunConfigForm(ctx context.Context, st *ConfigFormState) er
 	)
 }
 
-func buildPlatformOptions(probe *ProbeResult, selected []string) []huh.Option[string] {
+func buildPlatformOptions(probe *ProbeResult, selected []string, currentDefault string) []huh.Option[string] {
 	selSet := make(map[string]bool, len(selected))
 	for _, s := range selected {
 		selSet[s] = true
@@ -482,6 +530,13 @@ func buildPlatformOptions(probe *ProbeResult, selected []string) []huh.Option[st
 		return "✖ (not installed)"
 	}
 
+	withCurrent := func(val, label string) string {
+		if currentDefault != "" && val == currentDefault {
+			return label + " (current)"
+		}
+		return label
+	}
+
 	ocNote := "installed"
 	if probe != nil && probe.OpenCodeDesktopApp {
 		ocNote = "OpenCode Desktop"
@@ -493,10 +548,10 @@ func buildPlatformOptions(probe *ProbeResult, selected []string) []huh.Option[st
 	hasT3 := probe != nil && probe.HasT3
 
 	opts := []huh.Option[string]{
-		huh.NewOption("rex       "+mark(hasRex, "installed"), "rex").Selected(selSet["rex"]),
-		huh.NewOption("herdr     "+mark(hasHerdr, "installed"), "herdr").Selected(selSet["herdr"]),
-		huh.NewOption("opencode  "+mark(hasOC, ocNote), "opencode").Selected(selSet["opencode"]),
-		huh.NewOption("t3        "+mark(hasT3, "installed"), "t3").Selected(selSet["t3"]),
+		huh.NewOption(withCurrent("rex", "rex       "+mark(hasRex, "installed")), "rex").Selected(selSet["rex"]),
+		huh.NewOption(withCurrent("herdr", "herdr     "+mark(hasHerdr, "installed")), "herdr").Selected(selSet["herdr"]),
+		huh.NewOption(withCurrent("opencode", "opencode  "+mark(hasOC, ocNote)), "opencode").Selected(selSet["opencode"]),
+		huh.NewOption(withCurrent("t3", "t3        "+mark(hasT3, "installed")), "t3").Selected(selSet["t3"]),
 	}
 	return opts
 }
@@ -508,9 +563,16 @@ func openCodeGroupDescription(probe *ProbeResult) string {
 	return "Format: <provider>/<model> (press Enter to use OpenCode server default)."
 }
 
-func buildHarnessOptions(probe *ProbeResult, current string) []huh.Option[string] {
+func buildHarnessOptions(probe *ProbeResult, selected, configured string) []huh.Option[string] {
 	var opts []huh.Option[string]
 	seen := make(map[string]bool)
+
+	suffix := func(h string) string {
+		if configured != "" && h == configured {
+			return " (current)"
+		}
+		return ""
+	}
 
 	if probe != nil && len(probe.InstalledHarnesses) > 0 {
 		for _, h := range probe.InstalledHarnesses {
@@ -518,18 +580,26 @@ func buildHarnessOptions(probe *ProbeResult, current string) []huh.Option[string
 			if p, ok := probe.HarnessPaths[h]; ok && p != "" {
 				label = fmt.Sprintf("%-10s (%s)", h, FormatHomePath(p, probe.HomeDir))
 			}
-			opts = append(opts, huh.NewOption(label, h))
+			opts = append(opts, huh.NewOption(label+suffix(h), h))
 			seen[h] = true
 		}
 	} else {
 		for _, h := range HarnessCandidates {
-			opts = append(opts, huh.NewOption(h+" (not on PATH)", h))
+			opts = append(opts, huh.NewOption(h+" (not on PATH)"+suffix(h), h))
 			seen[h] = true
 		}
 	}
 
-	if current != "" && current != CustomSentinel && !seen[current] {
-		opts = append(opts, huh.NewOption(current+" (configured)", current))
+	if selected != "" && selected != CustomSentinel && !seen[selected] {
+		tag := " (configured)"
+		if configured != "" && selected == configured {
+			tag = " (current)"
+		}
+		opts = append(opts, huh.NewOption(selected+tag, selected))
+		seen[selected] = true
+	}
+	if configured != "" && configured != CustomSentinel && !seen[configured] {
+		opts = append(opts, huh.NewOption(configured+" (current)", configured))
 	}
 
 	opts = append(opts, huh.NewOption("Custom harness...", CustomSentinel))

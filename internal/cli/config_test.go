@@ -2,11 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/tortoise10h/buddy/internal/config"
+	"github.com/tortoise10h/buddy/internal/setup"
 )
 
 func isolateConfigTestEnv(t *testing.T) {
@@ -43,7 +46,7 @@ func TestConfigCmd_HelpIncludesExamples(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config --help failed: %v", err)
 	}
-	for _, want := range []string{"keys", "agents", "engines.rex.worker_agent", "notifications.desktop_enabled"} {
+	for _, want := range []string{"tui", "keys", "agents", "engines.rex.worker_agent", "notifications.desktop_enabled"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("config --help missing %q:\n%s", want, out)
 		}
@@ -252,5 +255,98 @@ func TestConfigCmd_Agents(t *testing.T) {
 	}
 	if _, err := runConfigCmd(t, "agents", "--engine", "opencode", "--worker", "agy"); err == nil {
 		t.Fatalf("expected error when mutating non-terminal engine opencode")
+	}
+}
+
+func TestConfigCmd_Tui_NonTTYRejected(t *testing.T) {
+	isolateConfigTestEnv(t)
+
+	origTTY := configTuiIsTTY
+	origRun := configTuiRunFn
+	t.Cleanup(func() {
+		configTuiIsTTY = origTTY
+		configTuiRunFn = origRun
+	})
+
+	configTuiIsTTY = func() bool { return false }
+	called := false
+	configTuiRunFn = func(_ context.Context, _ setup.Options) (*setup.Result, error) {
+		called = true
+		return &setup.Result{}, nil
+	}
+
+	_, err := runConfigCmd(t, "tui")
+	if err == nil {
+		t.Fatalf("expected error when stdin/stdout is not a TTY")
+	}
+	if !strings.Contains(err.Error(), "requires an interactive terminal") {
+		t.Fatalf("unexpected non-TTY error: %v", err)
+	}
+	if called {
+		t.Fatalf("setup.Run should not be invoked when not a TTY")
+	}
+}
+
+func TestConfigCmd_Tui_DefaultsOnlyFlagsAndAbort(t *testing.T) {
+	isolateConfigTestEnv(t)
+
+	origTTY := configTuiIsTTY
+	origRun := configTuiRunFn
+	t.Cleanup(func() {
+		configTuiIsTTY = origTTY
+		configTuiRunFn = origRun
+	})
+	configTuiIsTTY = func() bool { return true }
+
+	// 1. Default invocation scopes to engines & agents without touching skills/hooks
+	var captured setup.Options
+	configTuiRunFn = func(_ context.Context, opts setup.Options) (*setup.Result, error) {
+		captured = opts
+		return &setup.Result{
+			Status:            "ok",
+			DefaultEngine:     "rex",
+			SelectedEngines:   []string{"rex"},
+			OrchestratorAgent: "agy",
+			WorkerAgent:       "pi",
+			ConfigPath:        "/tmp/buddy/config.json",
+		}, nil
+	}
+
+	out, err := runConfigCmd(t, "tui")
+	if err != nil {
+		t.Fatalf("config tui failed: %v", err)
+	}
+	if !reflect.DeepEqual(captured.Only, []string{"engines", "agents"}) {
+		t.Fatalf("default Only = %v, want [engines agents]", captured.Only)
+	}
+	if !captured.SkipSkills || !captured.SkipHooks {
+		t.Fatalf("expected SkipSkills=true and SkipHooks=true by default, got SkipSkills=%v SkipHooks=%v", captured.SkipSkills, captured.SkipHooks)
+	}
+	if !strings.Contains(out, "Buddy configuration updated!") || !strings.Contains(out, "Worker agent:       pi") {
+		t.Fatalf("unexpected config tui summary:\n%s", out)
+	}
+
+	// 2. Custom --only projects,engines,agents
+	_, err = runConfigCmd(t, "tui", "--only", "projects,engines,agents")
+	if err != nil {
+		t.Fatalf("config tui --only failed: %v", err)
+	}
+	if !reflect.DeepEqual(captured.Only, []string{"projects", "engines", "agents"}) {
+		t.Fatalf("custom Only = %v, want [projects engines agents]", captured.Only)
+	}
+	if !captured.SkipSkills || !captured.SkipHooks {
+		t.Fatalf("expected SkipSkills=true and SkipHooks=true for projects,engines,agents")
+	}
+
+	// 3. User abort exits cleanly without error
+	configTuiRunFn = func(_ context.Context, _ setup.Options) (*setup.Result, error) {
+		return nil, setup.ErrAborted
+	}
+	abortOut, err := runConfigCmd(t, "tui")
+	if err != nil {
+		t.Fatalf("expected nil error on ErrAborted, got: %v", err)
+	}
+	if !strings.Contains(abortOut, "Configuration cancelled") {
+		t.Fatalf("expected cancellation message, got:\n%s", abortOut)
 	}
 }

@@ -1,18 +1,30 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"github.com/tortoise10h/buddy/internal/config"
 	"github.com/tortoise10h/buddy/internal/engine"
+	"github.com/tortoise10h/buddy/internal/setup"
+)
+
+var (
+	configTuiIsTTY = func() bool {
+		return isTerminal(os.Stdin) && isTerminal(os.Stdout)
+	}
+	configTuiRunFn = setup.Run
 )
 
 // ConfigKeyInfo describes one supported dotted configuration key in ~/.buddy/config.json.
@@ -31,9 +43,14 @@ func newConfigCmd() *cobra.Command {
 		Long: `Inspect, discover, or update Buddy configuration stored in ~/.buddy/config.json.
 
 Running 'buddy-ctl config' with no subcommand displays the full configuration as JSON.
-Use 'buddy-ctl config keys' to list supported dotted keys, or 'buddy-ctl config agents'
-for an engine-aware shortcut to inspect or switch orchestrator and worker agents.`,
-		Example: `  # Show full configuration
+Use 'buddy-ctl config tui' for an interactive settings wizard, 'buddy-ctl config keys'
+to list supported dotted keys, or 'buddy-ctl config agents' for an engine-aware shortcut
+to inspect or switch orchestrator and worker agents.`,
+		Example: `  # Launch interactive settings TUI (engines & agents)
+  buddy-ctl config tui
+  buddy-ctl config tui --only agents
+
+  # Show full configuration
   buddy-ctl config show
 
   # Discover supported keys with types and current values
@@ -63,6 +80,7 @@ for an engine-aware shortcut to inspect or switch orchestrator and worker agents
 
 	cmd.AddCommand(newConfigKeysCmd())
 	cmd.AddCommand(newConfigAgentsCmd())
+	cmd.AddCommand(newConfigTuiCmd())
 
 	cmd.AddCommand(&cobra.Command{
 		Use:   "get <key>",
@@ -561,4 +579,122 @@ func runConfigShow(w io.Writer) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(cfg)
+}
+
+func newConfigTuiCmd() *cobra.Command {
+	var (
+		only       []string
+		accessible bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "tui",
+		Short: "Launch interactive TUI to update Buddy settings",
+		Long: `Launch the interactive configuration TUI scoped to Buddy settings (default: engines and agents)
+without re-provisioning agent skills, hooks, or managed assets.
+
+Use --only to narrow or expand sections (for example: --only agents, or --only projects,engines,agents).
+Requires an interactive terminal (TTY).`,
+		Example: `  # Configure engines and agents interactively
+  buddy-ctl config tui
+
+  # Configure only orchestrator and worker agents
+  buddy-ctl config tui --only agents
+
+  # Configure project roots, engines, and agents
+  buddy-ctl config tui --only projects,engines,agents`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+
+			if !configTuiIsTTY() {
+				return fmt.Errorf("buddy-ctl config tui requires an interactive terminal (stdin/stdout is not a TTY); use 'buddy-ctl config keys', 'buddy-ctl config agents', or 'buddy-ctl config set <key> <value>' instead")
+			}
+
+			effectiveOnly := only
+			if len(effectiveOnly) == 0 {
+				effectiveOnly = []string{"engines", "agents"}
+			}
+
+			wantSkills := hasConfigTuiSection(effectiveOnly, "skills")
+			wantAssets := hasConfigTuiSection(effectiveOnly, "assets")
+
+			baseCtx := cmd.Context()
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			ctx, stop := signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			effectiveAccessible := accessible ||
+				os.Getenv("ACCESSIBLE") == "1" ||
+				strings.EqualFold(os.Getenv("ACCESSIBLE"), "true") ||
+				os.Getenv("TERM") == "dumb"
+
+			res, err := configTuiRunFn(ctx, setup.Options{
+				Version:    Version,
+				Only:       effectiveOnly,
+				SkipSkills: !wantSkills,
+				SkipHooks:  !wantAssets,
+				Out:        cmd.OutOrStdout(),
+				Prompter:   setup.NewHuhPrompter(os.Stdin, cmd.OutOrStdout(), effectiveAccessible),
+			})
+			if err != nil {
+				if errors.Is(err, setup.ErrAborted) {
+					fmt.Fprintln(cmd.ErrOrStderr(), "\nℹ Configuration cancelled — no changes were made.")
+					return nil
+				}
+				return err
+			}
+
+			printConfigTuiSummary(cmd.OutOrStdout(), res)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringSliceVar(&only, "only", nil, "Sections to configure: projects, engines, agents (default: engines,agents)")
+	cmd.Flags().BoolVar(&accessible, "accessible", false, "Enable screen-reader / plain-text accessible prompt mode")
+
+	return cmd
+}
+
+func hasConfigTuiSection(sections []string, target string) bool {
+	for _, raw := range sections {
+		for _, part := range strings.Split(raw, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func printConfigTuiSummary(w io.Writer, res *setup.Result) {
+	if res == nil {
+		return
+	}
+	home, _ := os.UserHomeDir()
+	configPathDisplay := setup.FormatHomePath(res.ConfigPath, home)
+	if configPathDisplay == "" {
+		configPathDisplay = "~/.buddy/config.json"
+	}
+
+	fmt.Fprintln(w, "✔ Buddy configuration updated!")
+	if len(res.SelectedEngines) > 0 {
+		fmt.Fprintf(w, "  • Platforms:          %s (default: %s)\n", strings.Join(res.SelectedEngines, ", "), res.DefaultEngine)
+	} else if res.DefaultEngine != "" {
+		fmt.Fprintf(w, "  • Default engine:     %s\n", res.DefaultEngine)
+	}
+	if res.OrchestratorAgent != "" {
+		fmt.Fprintf(w, "  • Orchestrator agent: %s\n", res.OrchestratorAgent)
+	}
+	if res.WorkerAgent != "" {
+		fmt.Fprintf(w, "  • Worker agent:       %s\n", res.WorkerAgent)
+	}
+	if res.T3Provider != "" && res.T3Model != "" {
+		fmt.Fprintf(w, "  • T3 worker model:    %s/%s\n", res.T3Provider, res.T3Model)
+	}
+	if res.OpenCodeModel != "" {
+		fmt.Fprintf(w, "  • OpenCode model:     %s\n", res.OpenCodeModel)
+	}
+	fmt.Fprintf(w, "  • Config file:        %s\n", configPathDisplay)
 }

@@ -226,19 +226,23 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	}
 
 	formState := &ConfigFormState{
-		ShowEngines:          !opts.Upgrade && wantSection("engines"),
-		ShowAgents:           !opts.Upgrade && wantSection("agents"),
-		ShowSkills:           !opts.Upgrade && !opts.SkipSkills && wantSection("skills"),
-		ShowAdvanced:         !opts.Upgrade && len(sectionSet) == 0,
-		Probe:                probe,
-		SelectedEngines:      initialPlatforms,
-		OrchestratorAgent:    orchAgent,
-		WorkerAgent:          workerAgent,
-		OpenCodeModel:        ocModel,
-		T3ModelSpec:          t3Spec,
-		ConfigureAdvanced:    false,
-		NotificationsEnabled: notificationsDefault,
-		SkillTargets:         probe.DefaultSelectedSkillTargetDirs(),
+		ShowProjects:             !opts.Upgrade && wantSection("projects"),
+		ShowEngines:              !opts.Upgrade && wantSection("engines"),
+		ShowAgents:               !opts.Upgrade && wantSection("agents"),
+		ShowSkills:               !opts.Upgrade && !opts.SkipSkills && wantSection("skills"),
+		ShowAdvanced:             !opts.Upgrade && len(sectionSet) == 0,
+		Probe:                    probe,
+		CurrentDefaultEngine:     existingEngineOrEmpty(existingCfg),
+		CurrentOrchestratorAgent: existingTerminalAgent(existingCfg, true),
+		CurrentWorkerAgent:       existingTerminalAgent(existingCfg, false),
+		SelectedEngines:          initialPlatforms,
+		OrchestratorAgent:        orchAgent,
+		WorkerAgent:              workerAgent,
+		OpenCodeModel:            ocModel,
+		T3ModelSpec:              t3Spec,
+		ConfigureAdvanced:        false,
+		NotificationsEnabled:     notificationsDefault,
+		SkillTargets:             probe.DefaultSelectedSkillTargetDirs(),
 	}
 
 	// Steps 2-4: Platforms -> Per-Engine Config -> Optional/Advanced Config
@@ -311,7 +315,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				cfg.Engines["opencode"] = ocCfg
 			}
 		}
-		if wantSection("agents") && (formState.HasSelectedEngine("rex") || formState.HasSelectedEngine("herdr") || !prompter.IsInteractive()) {
+		if wantSection("agents") && (!wantSection("engines") || formState.HasSelectedEngine("rex") || formState.HasSelectedEngine("herdr") || !prompter.IsInteractive()) {
 			cfg.SetTerminalAgents(formState.OrchestratorAgent, formState.WorkerAgent)
 		}
 		if len(sectionSet) == 0 {
@@ -641,8 +645,19 @@ func resolveProjectRoots(
 			})
 		}
 
+		projectTitle := "Step 1/5 · Project directories"
+		if len(opts.Only) > 0 {
+			tmpState := &ConfigFormState{
+				ShowProjects: true,
+				ShowEngines:  parseOnlySections(opts.Only)["engines"],
+				ShowAgents:   parseOnlySections(opts.Only)["agents"],
+				ShowSkills:   !opts.SkipSkills && parseOnlySections(opts.Only)["skills"],
+			}
+			total, _, _, _ := computeFormSteps(tmpState)
+			projectTitle = stepTitle(1, total, "Project directories")
+		}
 		resp, err := prompter.PickDirectories(ctx, DirPickerReq{
-			Title:       "Step 1/5 · Project directories",
+			Title:       projectTitle,
 			Description: "space/x toggle • + add dir • enter continue",
 			Options:     msOpts,
 		})
