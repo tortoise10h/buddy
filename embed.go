@@ -10,3 +10,6 @@ var HooksJSONTemplate []byte
 
 //go:embed skills/buddy/SKILL.md
 var SkillMD []byte
+
+//go:embed bin/buddy
+var BuddyLauncherScript []byte

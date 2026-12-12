@@ -54,12 +54,18 @@ type WorktreeConfig struct {
 	AutoSetup    *bool    `json:"auto_setup,omitempty"`    // default true
 }
 
+// UpdateConfig holds settings for Buddy startup release checks.
+type UpdateConfig struct {
+	Check *bool `json:"check,omitempty"` // default true
+}
+
 type Config struct {
 	Version              int                     `json:"version"`
 	DefaultEngine        string                  `json:"default_engine,omitempty"`
 	ProjectsRoots        []string                `json:"projects_roots"`
 	UseWorktreeByDefault bool                    `json:"use_worktree_by_default"`
 	Worktree             WorktreeConfig          `json:"worktree,omitempty"`
+	Update               UpdateConfig            `json:"update,omitempty"`
 	Notifications        map[string]any          `json:"notifications"`
 	Engines              map[string]EngineConfig `json:"engines"`
 	Agents               map[string]AgentConfig  `json:"agents"`
@@ -89,6 +95,9 @@ func DefaultConfig() *Config {
 			IgnoreEnv:    []string{".env.production", ".env.prod"},
 			APFSClone:    boolPtr(true),
 			AutoSetup:    boolPtr(true),
+		},
+		Update: UpdateConfig{
+			Check: boolPtr(true),
 		},
 		Notifications: map[string]any{
 			"desktop_enabled":          false,
@@ -284,6 +293,15 @@ func (c *Config) GetEngineConfig(engineName string) EngineConfig {
 		return EngineConfig{}
 	}
 	return c.Engines[engineName]
+}
+
+// UpdateCheckEnabled reports whether startup release checks are enabled in config.
+// Defaults to true unless explicitly set to false under update.check.
+func (c *Config) UpdateCheckEnabled() bool {
+	if c == nil || c.Update.Check == nil {
+		return true
+	}
+	return *c.Update.Check
 }
 
 // DesktopNotificationsEnabled reports whether macOS desktop notifications are enabled in config.

@@ -201,10 +201,24 @@ else
 fi
 
 # 2. Install binaries into LOCAL_BIN
+USE_DEV_LINK=false
+if [ "$DEV_LINK_MODE" = "on" ]; then
+    USE_DEV_LINK=true
+elif [ "$DEV_LINK_MODE" = "auto" ] && [ "$BUILD_FROM_SOURCE" = true ]; then
+    USE_DEV_LINK=true
+fi
+
 chmod +x "$BIN_SRC" "$BUDDY_CTL_TARGET"
 mkdir -p "$LOCAL_BIN"
 
-ln -sf "$BIN_SRC" "$LOCAL_BIN/buddy"
+rm -f "$LOCAL_BIN/buddy"
+if [ "$USE_DEV_LINK" = true ]; then
+    ln -sf "$BIN_SRC" "$LOCAL_BIN/buddy"
+else
+    cp "$BIN_SRC" "$LOCAL_BIN/buddy"
+    chmod +x "$LOCAL_BIN/buddy"
+fi
+
 rm -f "$LOCAL_BIN/buddy-ctl"
 cp "$BUDDY_CTL_TARGET" "$LOCAL_BIN/buddy-ctl"
 chmod +x "$LOCAL_BIN/buddy-ctl"
@@ -217,14 +231,7 @@ if [ "$NO_SETUP" = true ]; then
 fi
 
 # 3. Hand off onboarding / upgrade to `buddy-ctl setup`
-SETUP_ARGS=(setup --buddy-ctl-path "$LOCAL_BIN/buddy-ctl")
-
-USE_DEV_LINK=false
-if [ "$DEV_LINK_MODE" = "on" ]; then
-    USE_DEV_LINK=true
-elif [ "$DEV_LINK_MODE" = "auto" ] && [ "$BUILD_FROM_SOURCE" = true ]; then
-    USE_DEV_LINK=true
-fi
+SETUP_ARGS=(setup --buddy-ctl-path "$LOCAL_BIN/buddy-ctl" --buddy-bin-path "$LOCAL_BIN/buddy")
 
 if [ "$USE_DEV_LINK" = true ]; then
     SETUP_ARGS+=(--dev-link "$REPO_DIR")

@@ -78,6 +78,7 @@ func init() {
 	rootCmd.SetVersionTemplate("buddy-ctl {{.Version}}\n")
 
 	rootCmd.AddCommand(newVersionCmd())
+	rootCmd.AddCommand(newUpdateCmd())
 	rootCmd.AddCommand(newInitCmd())
 	rootCmd.AddCommand(newSetupCmd())
 	rootCmd.AddCommand(newDoctorCmd())

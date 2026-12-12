@@ -50,6 +50,7 @@ type ProvisionOptions struct {
 	HomeDir         string
 	Version         string
 	BuddyCtlPath    string
+	BuddyBinPath    string
 	DevRepo         string
 	SkillTargetDirs []string
 	SkipSkills      bool
@@ -145,7 +146,7 @@ func ProvisionAssets(opts ProvisionOptions) (*ProvisionReport, error) {
 	agentsDest := filepath.Join(opts.BuddyDir, "AGENTS.md")
 	if mode == "dev-link" {
 		src := filepath.Join(devRepo, "templates", "orchestrator-AGENTS.md")
-		act, err := ensureSymlink(agentsDest, src, opts.Force, opts.DryRun, nowFn)
+		act, err := ensureSymlink(agentsDest, src, manifest, opts.Force, opts.DryRun, nowFn)
 		if err != nil {
 			return nil, err
 		}
@@ -184,7 +185,7 @@ func ProvisionAssets(opts ProvisionOptions) (*ProvisionReport, error) {
 			}
 			if mode == "dev-link" {
 				srcDir := filepath.Join(devRepo, "skills", "buddy")
-				act, err := ensureSymlink(targetDir, srcDir, opts.Force, opts.DryRun, nowFn)
+				act, err := ensureSymlink(targetDir, srcDir, manifest, opts.Force, opts.DryRun, nowFn)
 				if err != nil {
 					return nil, err
 				}
@@ -205,6 +206,25 @@ func ProvisionAssets(opts ProvisionOptions) (*ProvisionReport, error) {
 				}
 				report.Actions = append(report.Actions, act)
 			}
+		}
+	}
+
+	// 4. Optional buddy launcher script (~/.local/bin/buddy)
+	if launcherDest := strings.TrimSpace(opts.BuddyBinPath); launcherDest != "" {
+		launcherDest = ExpandPath(launcherDest, opts.HomeDir)
+		if mode == "dev-link" {
+			src := filepath.Join(devRepo, "bin", "buddy")
+			act, err := ensureSymlink(launcherDest, src, manifest, opts.Force, opts.DryRun, nowFn)
+			if err != nil {
+				return nil, err
+			}
+			report.Actions = append(report.Actions, act)
+		} else {
+			act, err := ensureManagedFile(launcherDest, "bin/buddy", buddy.BuddyLauncherScript, 0755, manifest, opts.Force, opts.DryRun, nowFn)
+			if err != nil {
+				return nil, err
+			}
+			report.Actions = append(report.Actions, act)
 		}
 	}
 
@@ -248,7 +268,8 @@ func ensureManagedFile(dest, templateName string, content []byte, perm os.FileMo
 		isLegacyBuddyLink := strings.HasSuffix(target, "orchestrator-AGENTS.md") ||
 			strings.HasSuffix(target, "/AGENTS.md") ||
 			strings.HasSuffix(target, ".agents/hooks.json") ||
-			strings.HasSuffix(target, "skills/buddy")
+			strings.HasSuffix(target, "skills/buddy") ||
+			strings.HasSuffix(target, "/bin/buddy")
 
 		if !isBroken && !isLegacyBuddyLink && !force {
 			return ProvisionAction{
@@ -320,7 +341,7 @@ func ensureManagedFile(dest, templateName string, content []byte, perm os.FileMo
 	return ProvisionAction{Path: dest, Status: "backed_up", Detail: "backup: " + backupPath}, nil
 }
 
-func ensureSymlink(dest, src string, force, dryRun bool, nowFn func() time.Time) (ProvisionAction, error) {
+func ensureSymlink(dest, src string, manifest *ManagedManifest, force, dryRun bool, nowFn func() time.Time) (ProvisionAction, error) {
 	if _, err := os.Stat(src); err != nil {
 		return ProvisionAction{}, fmt.Errorf("dev-link source not found: %s", src)
 	}
@@ -333,19 +354,16 @@ func ensureSymlink(dest, src string, force, dryRun bool, nowFn func() time.Time)
 				return ProvisionAction{Path: dest, Status: "unchanged", Detail: "-> " + src}, nil
 			}
 		} else if !force {
-			// Regular file or directory exists; back up if force, else preserve
-			if dryRun {
-				return ProvisionAction{Path: dest, Status: "preserved", Detail: "existing file/dir (use --force to replace with dev-link)"}, nil
-			}
-			// If it's a managed skill directory containing only SKILL.md, safe to replace
-			if !isManagedSkillDir(dest) {
+			// Regular file or directory exists; safe to replace automatically if it is an
+			// unmodified Buddy-managed file or managed skill directory.
+			if !isManagedSkillDir(dest) && !isUnmodifiedManagedFile(dest, manifest) {
 				return ProvisionAction{Path: dest, Status: "preserved", Detail: "existing file/dir (use --force to replace with dev-link)"}, nil
 			}
 		}
 		if dryRun {
 			return ProvisionAction{Path: dest, Status: "would_link", Detail: "-> " + src}, nil
 		}
-		if lfi.Mode()&os.ModeSymlink == 0 && force && !isManagedSkillDir(dest) {
+		if lfi.Mode()&os.ModeSymlink == 0 && force && !isManagedSkillDir(dest) && !isUnmodifiedManagedFile(dest, manifest) {
 			backupPath := backupFile(dest, nowFn)
 			if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 				return ProvisionAction{}, err
@@ -372,6 +390,21 @@ func ensureSymlink(dest, src string, force, dryRun bool, nowFn func() time.Time)
 		return ProvisionAction{}, err
 	}
 	return ProvisionAction{Path: dest, Status: "linked", Detail: "-> " + src}, nil
+}
+
+func isUnmodifiedManagedFile(dest string, manifest *ManagedManifest) bool {
+	if manifest == nil {
+		return false
+	}
+	recorded, ok := manifest.Files[dest]
+	if !ok || recorded.SHA256 == "" {
+		return false
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil {
+		return false
+	}
+	return sha256Hex(data) == recorded.SHA256
 }
 
 func isManagedSkillDir(dir string) bool {

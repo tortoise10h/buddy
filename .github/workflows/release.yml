@@ -70,6 +70,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Stage launcher and generate checksums
+        run: |
+          cp bin/buddy dist/buddy
+          chmod +x dist/buddy
+          (cd dist && sha256sum buddy-ctl-* buddy > checksums.txt)
+
       - name: Publish Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

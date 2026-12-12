@@ -27,6 +27,7 @@ func newSetupCmd() *cobra.Command {
 		skipSkills        bool
 		skipHooks         bool
 		buddyCtlPath      string
+		buddyBinPath      string
 		projectsRoots     []string
 		replaceRoots      bool
 		defaultEngine     string
@@ -85,6 +86,7 @@ Runs an interactive TUI wizard when attached to a terminal, or non-interactively
 				SkipSkills:        skipSkills,
 				SkipHooks:         skipHooks,
 				BuddyCtlPath:      buddyCtlPath,
+				BuddyBinPath:      buddyBinPath,
 				ProjectsRoots:     projectsRoots,
 				ReplaceRoots:      replaceRoots,
 				DefaultEngine:     defaultEngine,
@@ -130,6 +132,7 @@ Runs an interactive TUI wizard when attached to a terminal, or non-interactively
 	cmd.Flags().BoolVar(&skipSkills, "skip-skills", false, "Skip installing or updating agent skill files")
 	cmd.Flags().BoolVar(&skipHooks, "skip-hooks", false, "Skip generating ~/.buddy/.agents/hooks.json")
 	cmd.Flags().StringVar(&buddyCtlPath, "buddy-ctl-path", "", "Override buddy-ctl path written into hooks.json")
+	cmd.Flags().StringVar(&buddyBinPath, "buddy-bin-path", "", "Optional path to buddy launcher script to materialize or dev-link")
 
 	cmd.Flags().StringArrayVar(&projectsRoots, "projects-root", nil, "Project root directory (repeatable)")
 	cmd.Flags().BoolVar(&replaceRoots, "replace-roots", false, "Replace existing projects_roots instead of merging")

@@ -87,12 +87,16 @@ cd buddy
 ### Maintenance & Headless Installs
 
 ```sh
-./install.sh                   # Re-run to upgrade & refresh assets (preserves custom edits)
+buddy update                   # Upgrade buddy-ctl, buddy launcher, and managed assets
+buddy update --check           # Check current vs. latest GitHub release without installing
+./install.sh --build           # Rebuild locally from source and symlink repo templates/skills
 buddy-ctl setup                # Re-run the interactive setup wizard anytime
 buddy-ctl setup --only engines # Reconfigure a single section (projects, engines, agents, skills, assets)
 buddy-ctl doctor               # Check PATH, ~/.buddy/, hooks, engines, and harnesses
 buddy-ctl doctor --fix         # Automatically repair safe issues
 ```
+
+Buddy checks GitHub Releases in the background when launching `buddy` (non-blocking, cached under `~/.buddy/cache/update-check.json`) and shows a short notice when a newer release is available. Disable startup checks anytime via `BUDDY_NO_UPDATE_CHECK=1` or `buddy-ctl config set update.check false`.
 
 For automated or CI installs, run with `BUDDY_NONINTERACTIVE=1 ./install.sh` (or `buddy-ctl setup --yes`).
 
@@ -240,6 +244,7 @@ While Buddy calls `buddy-ctl` automatically on your behalf, you can also run any
 | Command | Description |
 | :--- | :--- |
 | `buddy-ctl setup` | Interactive onboarding wizard (`--only <section>`, `--upgrade`, `--yes`, `--dry-run`) |
+| `buddy-ctl update` *(alias: `upgrade`)* | Check GitHub Releases and upgrade `buddy-ctl` and managed assets (`--check`, `--version`, `--dry-run`, `--skip-setup`, `--json`) |
 | `buddy-ctl doctor` | Diagnose installation, config, hooks, engines, and harnesses (`--fix`, `--json`, `--strict`) |
 | `buddy-ctl init` | Initialize `~/.buddy/` directory and default config/state |
 | `buddy-ctl engine` *(alias: `host`)* | Show detected host environment and active engine resolution (`--engine`, `--json`) |
