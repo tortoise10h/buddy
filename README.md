@@ -231,7 +231,29 @@ Buddy's configuration (`~/.buddy/config.json`) separates **who coordinates** fro
   - On **terminal engines** (such as `rex` and `herdr`), you can independently configure the `orchestrator_agent` and `worker_agent` harnesses (for example, using `opencode` as your orchestrator while dispatching `agy` or `pi` workers), and override either the `--agent` or `--model` on any task.
   - On **desktop/API engines** (`opencode`, `t3`), the app or CLI itself hosts the session while Buddy configures the target provider, model, or agent mode for dispatched worker threads.
 
-You can adjust these roles anytime through `buddy-ctl setup` or `buddy-ctl config set`.
+You can adjust these roles anytime interactively, via the engine-aware `config agents` shortcut, via direct dotted keys, or non-interactively with setup flags:
+
+```sh
+# Interactive TUI (scoped to settings without re-provisioning skills/hooks)
+buddy-ctl config tui
+buddy-ctl config tui --only agents
+
+# Interactive full setup wizard (agents section only)
+buddy-ctl setup --only agents
+
+# Engine-aware shortcut (inspect or update active terminal engine)
+buddy-ctl config agents
+buddy-ctl config agents --orchestrator agy --worker agy
+buddy-ctl config agents --engine herdr --worker pi
+
+# Direct CLI keys (discover all supported keys with `buddy-ctl config keys`)
+buddy-ctl config keys
+buddy-ctl config set engines.rex.orchestrator_agent agy
+buddy-ctl config set engines.rex.worker_agent agy
+
+# Non-interactive setup flags
+buddy-ctl setup --yes --only agents --orchestrator-agent agy --worker-agent agy
+```
 
 ---
 
@@ -249,7 +271,7 @@ While Buddy calls `buddy-ctl` automatically on your behalf, you can also run any
 | `buddy-ctl init` | Initialize `~/.buddy/` directory and default config/state |
 | `buddy-ctl engine` *(alias: `host`)* | Show detected host environment and active engine resolution (`--engine`, `--json`) |
 | `buddy-ctl projects` | List discovered repos (`--query`) or manage roots (`roots`, `add-root`, `remove-root`) |
-| `buddy-ctl config` | Inspect or update `~/.buddy/config.json` (`show`, `get <key>`, `set <key> <val>`) |
+| `buddy-ctl config` | Inspect or update `~/.buddy/config.json` (`tui`, `show`, `keys`, `agents`, `get <key>`, `set <key> <val>`) |
 | `buddy-ctl models` | List available models for an engine or agent (`--agent`, `--engine`, `--query`, `--format`) |
 | `buddy-ctl version` | Print CLI version, commit, and build date |
 
@@ -325,5 +347,6 @@ buddy-ctl config set notifications.desktop_enabled true
 
 - [OpenCode Desktop Integration Guide](docs/opencode-desktop.md)
 - [Buddy Orchestrator Skill](skills/buddy/SKILL.md)
+- [Buddy Config Management Skill](skills/buddy-config/SKILL.md)
 - [Control Tower System Prompt Template](templates/orchestrator-AGENTS.md)
 - [Worktree Setup Manifest Template (`.wt/setup.toml`)](templates/wt-setup.toml)

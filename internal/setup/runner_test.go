@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -140,6 +141,9 @@ func TestRun_InteractiveWizardAddDirLoopAndPerEngineConfig(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tmpHome, ".agents", "skills", "buddy", "SKILL.md")); err != nil {
 		t.Fatalf("universal SKILL.md not created: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(tmpHome, ".agents", "skills", "buddy-config", "SKILL.md")); err != nil {
+		t.Fatalf("universal buddy-config SKILL.md not created: %v", err)
+	}
 }
 
 func TestDeriveDefaultEngine_PrefersHostThenFirstInstalled(t *testing.T) {
@@ -163,22 +167,122 @@ func TestDeriveDefaultEngine_PrefersHostThenFirstInstalled(t *testing.T) {
 	}
 }
 
-func TestBuildPlatformOptions_ExcludesWezTerm(t *testing.T) {
-	opts := buildPlatformOptions(&ProbeResult{HasRex: true, HasHerdr: true, HasWezTerm: true, HasOpenCode: true}, []string{"rex", "herdr"})
+func TestBuildPlatformOptions_ExcludesWezTermAndMarksCurrent(t *testing.T) {
+	opts := buildPlatformOptions(&ProbeResult{HasRex: true, HasHerdr: true, HasWezTerm: true, HasOpenCode: true}, []string{"rex", "herdr"}, "herdr", true)
 	if len(opts) != 4 {
 		t.Fatalf("expected 4 platform options (rex, herdr, opencode, t3), got %d", len(opts))
 	}
-	hasHerdr := false
+	hasHerdrCurrent := false
 	for _, o := range opts {
 		if o.Value == "wezterm" {
 			t.Fatalf("wezterm must not appear in Step 2 platform options")
 		}
 		if o.Value == "herdr" {
-			hasHerdr = true
+			if strings.Contains(o.Key, "[current]") && strings.Contains(o.Key, "\x1b[1m") {
+				hasHerdrCurrent = true
+			}
+		} else if strings.Contains(o.Key, "[current]") {
+			t.Fatalf("non-current platform %q should not be marked [current]: %q", o.Value, o.Key)
 		}
 	}
-	if !hasHerdr {
-		t.Fatalf("expected herdr in Step 2 platform options")
+	if !hasHerdrCurrent {
+		t.Fatalf("expected herdr platform option to include bold [current] marker")
+	}
+
+	// Accessible (plain) mode renders [current] without ANSI escapes
+	plainOpts := buildPlatformOptions(&ProbeResult{HasRex: true, HasHerdr: true}, []string{"herdr"}, "herdr", false)
+	for _, o := range plainOpts {
+		if o.Value == "herdr" {
+			if !strings.Contains(o.Key, "[current]") || strings.Contains(o.Key, "\x1b[") {
+				t.Fatalf("expected plain [current] without ANSI escapes, got %q", o.Key)
+			}
+		}
+	}
+}
+
+func TestBuildHarnessOptions_MarksCurrentChoice(t *testing.T) {
+	probe := &ProbeResult{
+		HomeDir:            "/Users/test",
+		InstalledHarnesses: []string{"agy", "opencode", "pi"},
+		HarnessPaths: map[string]string{
+			"agy":      "/usr/local/bin/agy",
+			"opencode": "/usr/local/bin/opencode",
+			"pi":       "/usr/local/bin/pi",
+		},
+	}
+
+	opts := buildHarnessOptions(probe, "opencode", "opencode", true)
+	foundCurrent := false
+	for _, o := range opts {
+		if o.Value == "opencode" {
+			if !strings.Contains(o.Key, "[current]") || !strings.Contains(o.Key, "\x1b[1m") {
+				t.Fatalf("expected opencode option to have bold [current] marker, got %q", o.Key)
+			}
+			// Verify huh '/' filter substring matching still matches both harness name and current
+			if !strings.Contains(strings.ToLower(o.Key), "opencode") || !strings.Contains(strings.ToLower(o.Key), "current") {
+				t.Fatalf("expected opencode option key to remain filterable, got %q", o.Key)
+			}
+			foundCurrent = true
+		} else if strings.Contains(o.Key, "[current]") {
+			t.Fatalf("unexpected [current] marker on %q: %q", o.Value, o.Key)
+		}
+	}
+	if !foundCurrent {
+		t.Fatalf("expected opencode option in harness list")
+	}
+
+	// Custom configured harness not on PATH also gets [current]
+	customOpts := buildHarnessOptions(probe, "my-agent", "my-agent", false)
+	foundCustom := false
+	for _, o := range customOpts {
+		if o.Value == "my-agent" && strings.Contains(o.Key, "[current]") && !strings.Contains(o.Key, "\x1b[") {
+			foundCustom = true
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("expected custom configured harness to be marked plain [current]")
+	}
+
+	// Fresh install (configured == "") marks nothing as [current]
+	freshOpts := buildHarnessOptions(probe, "agy", "", true)
+	for _, o := range freshOpts {
+		if strings.Contains(o.Key, "[current]") {
+			t.Fatalf("fresh install should not mark %q as [current]: %q", o.Value, o.Key)
+		}
+	}
+}
+
+func TestComputeFormSteps_AccurateSubsetNumbering(t *testing.T) {
+	// Full setup -> 5 steps
+	total, plat, cfg, adv := computeFormSteps(&ConfigFormState{
+		ShowProjects: true,
+		ShowEngines:  true,
+		ShowAgents:   true,
+		ShowAdvanced: true,
+	})
+	if total != 5 || plat != 2 || cfg != 3 || adv != 4 {
+		t.Fatalf("full setup steps = (%d,%d,%d,%d), want (5,2,3,4)", total, plat, cfg, adv)
+	}
+
+	// config tui default (engines + agents) -> 2 steps
+	total, plat, cfg, _ = computeFormSteps(&ConfigFormState{
+		ShowEngines: true,
+		ShowAgents:  true,
+	})
+	if total != 2 || plat != 1 || cfg != 2 {
+		t.Fatalf("engines+agents steps = (%d,%d,%d), want (2,1,2)", total, plat, cfg)
+	}
+	if got := stepTitle(plat, total, "Platforms"); got != "Step 1/2 · Platforms" {
+		t.Fatalf("stepTitle = %q, want Step 1/2 · Platforms", got)
+	}
+
+	// agents only -> 1 step (no Step 1/1 prefix)
+	total, _, cfg, _ = computeFormSteps(&ConfigFormState{ShowAgents: true})
+	if total != 1 || cfg != 1 {
+		t.Fatalf("agents-only steps = (%d,%d), want (1,1)", total, cfg)
+	}
+	if got := stepTitle(cfg, total, "Terminal worker agent"); got != "Terminal worker agent" {
+		t.Fatalf("single-step title = %q, want Terminal worker agent", got)
 	}
 }
 

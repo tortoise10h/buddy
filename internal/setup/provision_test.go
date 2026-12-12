@@ -42,6 +42,18 @@ func TestProvisionAssets_EmbeddedIdempotentAndPreservesCustomEdits(t *testing.T)
 	if !strings.Contains(string(hooksData), "/usr/local/bin/buddy-ctl context-inject") {
 		t.Fatalf("hooks.json missing rendered buddy-ctl path: %s", string(hooksData))
 	}
+	// Verify both buddy and buddy-config skills were created
+	if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
+		t.Fatalf("expected buddy SKILL.md to exist: %v", err)
+	}
+	configSkillPath := filepath.Join(tmpHome, ".agents", "skills", "buddy-config", "SKILL.md")
+	configSkillData, err := os.ReadFile(configSkillPath)
+	if err != nil {
+		t.Fatalf("expected buddy-config SKILL.md to exist: %v", err)
+	}
+	if !strings.Contains(string(configSkillData), "name: buddy-config") {
+		t.Fatalf("buddy-config SKILL.md missing expected frontmatter")
+	}
 
 	// 2. Second run with same inputs is unchanged
 	rep2, err := ProvisionAssets(ProvisionOptions{
@@ -122,10 +134,16 @@ func TestProvisionAssets_DevLinkAndDryRun(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repoDir, "skills", "buddy"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "skills", "buddy-config"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(repoDir, "templates", "orchestrator-AGENTS.md"), []byte("# Dev Agents\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repoDir, "skills", "buddy", "SKILL.md"), []byte("# Dev Skill\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "skills", "buddy-config", "SKILL.md"), []byte("# Dev Config Skill\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -169,6 +187,13 @@ func TestProvisionAssets_DevLinkAndDryRun(t *testing.T) {
 	if target != filepath.Join(repoDir, "templates", "orchestrator-AGENTS.md") {
 		t.Fatalf("AGENTS.md symlink target = %q", target)
 	}
+	configSkillTarget, err := os.Readlink(filepath.Join(tmpHome, ".agents", "skills", "buddy-config"))
+	if err != nil {
+		t.Fatalf("expected buddy-config skill symlink: %v", err)
+	}
+	if configSkillTarget != filepath.Join(repoDir, "skills", "buddy-config") {
+		t.Fatalf("buddy-config symlink target = %q", configSkillTarget)
+	}
 }
 
 func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
@@ -185,6 +210,9 @@ func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repoDir, "skills", "buddy"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "skills", "buddy-config"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(repoDir, "bin"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +220,9 @@ func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repoDir, "skills", "buddy", "SKILL.md"), []byte("# Dev Skill\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "skills", "buddy-config", "SKILL.md"), []byte("# Dev Config Skill\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repoDir, "bin", "buddy"), []byte("#!/usr/bin/env bash\necho dev\n"), 0755); err != nil {
@@ -252,9 +283,11 @@ func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
 		t.Fatalf("step 2 dev-link ProvisionAssets failed: %v", err)
 	}
 	assertLauncherActionOnce("step 2", rep2)
+	configSkillDir := filepath.Join(tmpHome, ".agents", "skills", "buddy-config")
 	for dest, wantTarget := range map[string]string{
 		filepath.Join(buddyDir, "AGENTS.md"): filepath.Join(repoDir, "templates", "orchestrator-AGENTS.md"),
 		skillDir:                             filepath.Join(repoDir, "skills", "buddy"),
+		configSkillDir:                       filepath.Join(repoDir, "skills", "buddy-config"),
 		launcherPath:                         filepath.Join(repoDir, "bin", "buddy"),
 	} {
 		gotTarget, err := os.Readlink(dest)
@@ -279,7 +312,7 @@ func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
 		t.Fatalf("step 3 embedded ProvisionAssets failed: %v", err)
 	}
 	assertLauncherActionOnce("step 3", rep3)
-	for _, p := range []string{filepath.Join(buddyDir, "AGENTS.md"), skillDir, launcherPath} {
+	for _, p := range []string{filepath.Join(buddyDir, "AGENTS.md"), skillDir, configSkillDir, launcherPath} {
 		fi, err := os.Lstat(p)
 		if err != nil {
 			t.Fatalf("expected path %s after step 3: %v", p, err)

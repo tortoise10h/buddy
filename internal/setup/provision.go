@@ -16,6 +16,36 @@ import (
 
 const ManagedManifestName = ".managed.json"
 
+type managedSkill struct {
+	name         string
+	templatePath string
+	content      []byte
+}
+
+func buddyManagedSkills() []managedSkill {
+	return []managedSkill{
+		{
+			name:         "buddy",
+			templatePath: "skills/buddy/SKILL.md",
+			content:      buddy.SkillMD,
+		},
+		{
+			name:         "buddy-config",
+			templatePath: "skills/buddy-config/SKILL.md",
+			content:      buddy.ConfigSkillMD,
+		},
+	}
+}
+
+// SkillDirFor resolves the target directory for a named Buddy skill given a
+// Buddy skill target directory (e.g. ~/.agents/skills/buddy -> ~/.agents/skills/buddy-config).
+func SkillDirFor(buddyTargetDir, skillName string) string {
+	if skillName == "" || skillName == "buddy" {
+		return buddyTargetDir
+	}
+	return filepath.Join(filepath.Dir(buddyTargetDir), skillName)
+}
+
 // ManagedFile records the checksum and source template of a Buddy-managed file.
 type ManagedFile struct {
 	SHA256   string `json:"sha256"`
@@ -176,35 +206,39 @@ func ProvisionAssets(opts ProvisionOptions) (*ProvisionReport, error) {
 		report.Actions = append(report.Actions, act)
 	}
 
-	// 3. Agent skills (SKILL.md or symlinked skills/buddy directory)
+	// 3. Agent skills (SKILL.md or symlinked skills/<name> directories for buddy and buddy-config)
 	if !opts.SkipSkills {
+		skills := buddyManagedSkills()
 		for _, targetDir := range opts.SkillTargetDirs {
 			targetDir = strings.TrimSpace(targetDir)
 			if targetDir == "" {
 				continue
 			}
-			if mode == "dev-link" {
-				srcDir := filepath.Join(devRepo, "skills", "buddy")
-				act, err := ensureSymlink(targetDir, srcDir, manifest, opts.Force, opts.DryRun, nowFn)
-				if err != nil {
-					return nil, err
-				}
-				report.Actions = append(report.Actions, act)
-			} else {
-				// If targetDir is currently a symlink (e.g. from legacy install.sh), replace with a real dir
-				if fi, lerr := os.Lstat(targetDir); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-					if !opts.DryRun {
-						if err := os.Remove(targetDir); err != nil {
-							return nil, fmt.Errorf("failed to remove legacy skill symlink %s: %w", targetDir, err)
+			for _, sk := range skills {
+				destDir := SkillDirFor(targetDir, sk.name)
+				if mode == "dev-link" {
+					srcDir := filepath.Join(devRepo, "skills", sk.name)
+					act, err := ensureSymlink(destDir, srcDir, manifest, opts.Force, opts.DryRun, nowFn)
+					if err != nil {
+						return nil, err
+					}
+					report.Actions = append(report.Actions, act)
+				} else {
+					// If destDir is currently a symlink (e.g. from legacy install.sh or dev-link), replace with a real dir
+					if fi, lerr := os.Lstat(destDir); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+						if !opts.DryRun {
+							if err := os.Remove(destDir); err != nil {
+								return nil, fmt.Errorf("failed to remove legacy skill symlink %s: %w", destDir, err)
+							}
 						}
 					}
+					skillDest := filepath.Join(destDir, "SKILL.md")
+					act, err := ensureManagedFile(skillDest, sk.templatePath, sk.content, 0644, manifest, opts.Force, opts.DryRun, nowFn)
+					if err != nil {
+						return nil, err
+					}
+					report.Actions = append(report.Actions, act)
 				}
-				skillDest := filepath.Join(targetDir, "SKILL.md")
-				act, err := ensureManagedFile(skillDest, "skills/buddy/SKILL.md", buddy.SkillMD, 0644, manifest, opts.Force, opts.DryRun, nowFn)
-				if err != nil {
-					return nil, err
-				}
-				report.Actions = append(report.Actions, act)
 			}
 		}
 	}
@@ -269,6 +303,7 @@ func ensureManagedFile(dest, templateName string, content []byte, perm os.FileMo
 			strings.HasSuffix(target, "/AGENTS.md") ||
 			strings.HasSuffix(target, ".agents/hooks.json") ||
 			strings.HasSuffix(target, "skills/buddy") ||
+			strings.HasSuffix(target, "skills/buddy-config") ||
 			strings.HasSuffix(target, "/bin/buddy")
 
 		if !isBroken && !isLegacyBuddyLink && !force {

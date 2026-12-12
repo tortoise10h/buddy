@@ -248,7 +248,8 @@ func Run(ctx context.Context, opts Options) *Report {
 	}
 
 	// 3. Agent Skills
-	add(checkUniversalSkill(buddyDir, homeDir, opts, probe))
+	add(checkUniversalSkill("buddy", buddyDir, homeDir, opts, probe))
+	add(checkUniversalSkill("buddy-config", buddyDir, homeDir, opts, probe))
 
 	// 4. Project Roots
 	add(checkProjectRoots(cfg, homeDir))
@@ -473,9 +474,10 @@ func checkHooksJSON(hooksPath, buddyDir, homeDir string, opts Options, probe *se
 	}
 }
 
-func checkUniversalSkill(buddyDir, homeDir string, opts Options, probe *setup.ProbeResult) CheckResult {
-	universalDir := filepath.Join(homeDir, ".agents", "skills", "buddy")
+func checkUniversalSkill(skillName, buddyDir, homeDir string, opts Options, probe *setup.ProbeResult) CheckResult {
+	universalDir := filepath.Join(homeDir, ".agents", "skills", skillName)
 	skillFile := filepath.Join(universalDir, "SKILL.md")
+	checkName := skillName + " skill"
 
 	if _, err := os.Stat(skillFile); err != nil {
 		if opts.Fix {
@@ -491,7 +493,7 @@ func checkUniversalSkill(buddyDir, homeDir string, opts Options, probe *setup.Pr
 			if perr == nil {
 				return CheckResult{
 					Category: "Agent Skills",
-					Name:     "buddy skill",
+					Name:     checkName,
 					Status:   StatusPass,
 					Message:  "installed " + setup.FormatHomePath(skillFile, homeDir),
 					Fixed:    true,
@@ -500,7 +502,7 @@ func checkUniversalSkill(buddyDir, homeDir string, opts Options, probe *setup.Pr
 		}
 		return CheckResult{
 			Category: "Agent Skills",
-			Name:     "buddy skill",
+			Name:     checkName,
 			Status:   StatusFail,
 			Message:  fmt.Sprintf("missing %s", setup.FormatHomePath(skillFile, homeDir)),
 			FixHint:  "Run `buddy-ctl doctor --fix` or `buddy-ctl setup --only skills`",
@@ -509,13 +511,13 @@ func checkUniversalSkill(buddyDir, homeDir string, opts Options, probe *setup.Pr
 
 	installedCount := 0
 	for _, t := range probe.SkillTargets {
-		if _, err := os.Stat(filepath.Join(t.Dir, "SKILL.md")); err == nil {
+		if _, err := os.Stat(filepath.Join(setup.SkillDirFor(t.Dir, skillName), "SKILL.md")); err == nil {
 			installedCount++
 		}
 	}
 	return CheckResult{
 		Category: "Agent Skills",
-		Name:     "buddy skill",
+		Name:     checkName,
 		Status:   StatusPass,
 		Message:  fmt.Sprintf("installed in %d target(s) including %s", installedCount, setup.FormatHomePath(universalDir, homeDir)),
 	}

@@ -13,3 +13,6 @@ var SkillMD []byte
 
 //go:embed bin/buddy
 var BuddyLauncherScript []byte
+
+//go:embed skills/buddy-config/SKILL.md
+var ConfigSkillMD []byte
