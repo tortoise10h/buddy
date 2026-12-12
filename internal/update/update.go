@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tortoise10h/buddy/internal/config"
+	"github.com/tortoise10h/buddy/internal/notify"
 	"github.com/tortoise10h/buddy/internal/setup"
 	"github.com/tortoise10h/buddy/internal/state"
 )
@@ -23,7 +24,6 @@ type Options struct {
 	TargetVersion      string
 	CheckOnly          bool
 	DryRun             bool
-	Force              bool
 	SkipSetup          bool
 	AllowUnverified    bool
 	BuddyDir           string
@@ -36,7 +36,7 @@ type Options struct {
 	Getenv             func(string) string
 	LookPath           func(string) (string, error)
 	ProbeFn            func(context.Context, string) (string, error)
-	SetupRunner        func(ctx context.Context, buddyCtlPath, buddyBinPath string, force bool) (*setup.Result, error)
+	SetupRunner        func(ctx context.Context, buddyCtlPath, buddyBinPath string) (*setup.Result, error)
 	ProgressOut        io.Writer
 }
 
@@ -114,14 +114,20 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	currentTag := strings.TrimSpace(opts.CurrentVersion)
 	isDev := IsDevVersion(currentTag)
 
-	// Keep cache fresh whenever we queried /releases/latest.
+	// Keep cache fresh whenever we queried /releases/latest (preserving prior NotifiedVersion).
 	if strings.TrimSpace(opts.TargetVersion) == "" {
+		prevCache, _ := LoadCache(buddyDir)
+		prevNotified := ""
+		if prevCache != nil {
+			prevNotified = prevCache.NotifiedVersion
+		}
 		_ = SaveCache(buddyDir, &Cache{
-			SchemaVersion: CacheSchemaVersion,
-			CheckedAt:     nowFn().UTC().Format(time.RFC3339),
-			LatestVersion: targetTag,
-			ReleaseURL:    rel.HTMLURL,
-			ETag:          respETag,
+			SchemaVersion:   CacheSchemaVersion,
+			CheckedAt:       nowFn().UTC().Format(time.RFC3339),
+			LatestVersion:   targetTag,
+			NotifiedVersion: prevNotified,
+			ReleaseURL:      rel.HTMLURL,
+			ETag:            respETag,
 		})
 	}
 
@@ -154,18 +160,16 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		return res, nil
 	}
 
-	// 3. Skip install if already on target version (unless --force).
-	if !opts.Force {
-		if strings.TrimSpace(opts.TargetVersion) != "" {
-			if NormalizeTag(currentTag) == targetTag {
-				res.Status = "up_to_date"
-				return res, nil
-			}
-		} else if !isDev {
-			if cmp, cmpErr := CompareSemver(targetTag, currentTag); cmpErr == nil && cmp <= 0 {
-				res.Status = "up_to_date"
-				return res, nil
-			}
+	// 3. Skip install if already on target version.
+	if strings.TrimSpace(opts.TargetVersion) != "" {
+		if NormalizeTag(currentTag) == targetTag {
+			res.Status = "up_to_date"
+			return res, nil
+		}
+	} else if !isDev {
+		if cmp, cmpErr := CompareSemver(targetTag, currentTag); cmpErr == nil && cmp <= 0 {
+			res.Status = "up_to_date"
+			return res, nil
 		}
 	}
 
@@ -229,31 +233,34 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 
 	// 8. Refresh managed assets by invoking the newly installed binary.
 	if !opts.SkipSetup {
-		setupRes, setupErr := setupRunner(ctx, binPath, launcherPath, opts.Force)
+		setupRes, setupErr := setupRunner(ctx, binPath, launcherPath)
 		if setupErr != nil {
 			return nil, fmt.Errorf("upgraded binary to %s, but %w (re-run 'buddy-ctl setup --upgrade' or 'buddy-ctl doctor --fix')", targetTag, setupErr)
 		}
 		res.Setup = setupRes
 	}
 
-	// 9. Update cache so any stale startup notice disappears immediately.
+	// 9. Update cache so any stale startup notice disappears immediately and notified_version advances/clears.
 	existingCache, _ := LoadCache(buddyDir)
 	cachedLatest := targetTag
 	cachedURL := rel.HTMLURL
+	notifiedVer := ""
 	if existingCache != nil && existingCache.LatestVersion != "" && strings.TrimSpace(opts.TargetVersion) != "" {
 		if newer, cmpErr := IsNewer(existingCache.LatestVersion, targetTag); cmpErr == nil && newer {
 			cachedLatest = existingCache.LatestVersion
 			if existingCache.ReleaseURL != "" {
 				cachedURL = existingCache.ReleaseURL
 			}
+			notifiedVer = existingCache.NotifiedVersion
 		}
 	}
 	_ = SaveCache(buddyDir, &Cache{
-		SchemaVersion: CacheSchemaVersion,
-		CheckedAt:     nowFn().UTC().Format(time.RFC3339),
-		LatestVersion: cachedLatest,
-		ReleaseURL:    cachedURL,
-		ETag:          respETag,
+		SchemaVersion:   CacheSchemaVersion,
+		CheckedAt:       nowFn().UTC().Format(time.RFC3339),
+		LatestVersion:   cachedLatest,
+		NotifiedVersion: notifiedVer,
+		ReleaseURL:      cachedURL,
+		ETag:            respETag,
 	})
 
 	res.Status = "updated"
@@ -290,24 +297,7 @@ func StartupNotice(opts StartupOptions) (string, bool) {
 		nowFn = time.Now
 	}
 
-	if isEnvTrue(getenv("BUDDY_NO_UPDATE_CHECK")) {
-		return "", false
-	}
-	if isEnvTrue(getenv("CI")) {
-		return "", false
-	}
-
-	if opts.ConfigEnabled != nil {
-		if !*opts.ConfigEnabled {
-			return "", false
-		}
-	} else {
-		if cfg, err := config.LoadConfig(); err == nil && !cfg.UpdateCheckEnabled() {
-			return "", false
-		}
-	}
-
-	if IsDevVersion(opts.CurrentVersion) && !isEnvTrue(getenv("BUDDY_FORCE_UPDATE_CHECK")) {
+	if !isUpdateCheckAllowed(opts.CurrentVersion, getenv, opts.ConfigEnabled) {
 		return "", false
 	}
 
@@ -368,11 +358,15 @@ type RefreshOptions struct {
 	Client         *Client
 	Now            func() time.Time
 	Getenv         func(string) string
+	ConfigEnabled  *bool // optional override for tests; nil loads ~/.buddy/config.json
+	NotifyFn       func(title, subtitle, message, sound string) bool
 }
 
 // RefreshCache acquires a non-blocking lock, fetches /releases/latest with a short timeout
-// and ETag, and atomically updates ~/.buddy/cache/update-check.json. Network errors are
-// recorded for backoff and swallowed so background refreshes stay offline-safe.
+// and ETag, and atomically updates ~/.buddy/cache/update-check.json. When a newer release is
+// discovered (and update checks are enabled), it sends a silent macOS desktop notification
+// once per release (deduplicated via notified_version). Network errors are recorded for
+// backoff and swallowed so background refreshes stay offline-safe.
 func RefreshCache(ctx context.Context, opts RefreshOptions) error {
 	getenv := opts.Getenv
 	if getenv == nil {
@@ -393,6 +387,12 @@ func RefreshCache(ctx context.Context, opts RefreshOptions) error {
 	client := opts.Client
 	if client == nil {
 		client = NewClient(opts.CurrentVersion, getenv)
+	}
+	notifyFn := opts.NotifyFn
+	if notifyFn == nil {
+		notifyFn = func(title, subtitle, message, sound string) bool {
+			return notify.SendDesktopNotification(title, subtitle, message, sound, true)
+		}
 	}
 
 	lockPath := GetRefreshLockPath(buddyDir)
@@ -420,6 +420,7 @@ func RefreshCache(ctx context.Context, opts RefreshOptions) error {
 			}
 			cache.LastError = ""
 			cache.LastErrorAt = ""
+			maybeNotifyUpdate(cache, opts.CurrentVersion, getenv, opts.ConfigEnabled, notifyFn)
 			return SaveCache(buddyDir, cache)
 
 		case errors.Is(fetchErr, ErrNotModified):
@@ -429,10 +430,11 @@ func RefreshCache(ctx context.Context, opts RefreshOptions) error {
 			}
 			cache.LastError = ""
 			cache.LastErrorAt = ""
+			maybeNotifyUpdate(cache, opts.CurrentVersion, getenv, opts.ConfigEnabled, notifyFn)
 			return SaveCache(buddyDir, cache)
 
 		default:
-			// Preserve prior LatestVersion / ReleaseURL / ETag; record backoff timestamp.
+			// Preserve prior LatestVersion / ReleaseURL / ETag / NotifiedVersion; record backoff timestamp.
 			cache.LastError = fetchErr.Error()
 			cache.LastErrorAt = now.Format(time.RFC3339)
 			_ = SaveCache(buddyDir, cache)
@@ -440,6 +442,54 @@ func RefreshCache(ctx context.Context, opts RefreshOptions) error {
 		}
 	})
 	return err
+}
+
+func isUpdateCheckAllowed(currentVersion string, getenv func(string) string, configEnabled *bool) bool {
+	if isEnvTrue(getenv("BUDDY_NO_UPDATE_CHECK")) {
+		return false
+	}
+	if isEnvTrue(getenv("CI")) {
+		return false
+	}
+	if configEnabled != nil {
+		if !*configEnabled {
+			return false
+		}
+	} else {
+		if cfg, err := config.LoadConfig(); err == nil && !cfg.UpdateCheckEnabled() {
+			return false
+		}
+	}
+	if IsDevVersion(currentVersion) && !isEnvTrue(getenv("BUDDY_FORCE_UPDATE_CHECK")) {
+		return false
+	}
+	return true
+}
+
+func maybeNotifyUpdate(cache *Cache, currentVersion string, getenv func(string) string, configEnabled *bool, notifyFn func(title, subtitle, message, sound string) bool) {
+	if cache == nil || cache.LatestVersion == "" || notifyFn == nil {
+		return
+	}
+	if !isUpdateCheckAllowed(currentVersion, getenv, configEnabled) {
+		return
+	}
+	latestTag := NormalizeTag(cache.LatestVersion)
+	if !IsDevVersion(currentVersion) {
+		newer, cmpErr := IsNewer(latestTag, currentVersion)
+		if cmpErr != nil || !newer {
+			return
+		}
+	}
+	if NormalizeTag(cache.NotifiedVersion) == latestTag {
+		return
+	}
+
+	title := "Buddy Update Available"
+	subtitle := fmt.Sprintf("%s → %s", strings.TrimSpace(currentVersion), latestTag)
+	message := "Run 'buddy update' to upgrade."
+	if notifyFn(title, subtitle, message, "") {
+		cache.NotifiedVersion = latestTag
+	}
 }
 
 func isEnvTrue(raw string) bool {

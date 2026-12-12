@@ -198,17 +198,32 @@ func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	assertLauncherActionOnce := func(step string, rep *ProvisionReport) {
+		t.Helper()
+		count := 0
+		for _, a := range rep.Actions {
+			if a.Path == launcherPath {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("%s: expected launcherPath %s once in report.Actions, got %d (actions=%+v)", step, launcherPath, count, rep.Actions)
+		}
+	}
+
 	// Step 1: embedded install creates real files (no symlinks).
-	if _, err := ProvisionAssets(ProvisionOptions{
+	rep1, err := ProvisionAssets(ProvisionOptions{
 		BuddyDir:        buddyDir,
 		HomeDir:         tmpHome,
 		Version:         "v0.6.2",
 		BuddyCtlPath:    filepath.Join(tmpHome, ".local", "bin", "buddy-ctl"),
 		BuddyBinPath:    launcherPath,
 		SkillTargetDirs: []string{skillDir},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("step 1 embedded ProvisionAssets failed: %v", err)
 	}
+	assertLauncherActionOnce("step 1", rep1)
 	for _, p := range []string{filepath.Join(buddyDir, "AGENTS.md"), filepath.Join(skillDir, "SKILL.md"), launcherPath} {
 		fi, err := os.Lstat(p)
 		if err != nil {
@@ -224,7 +239,7 @@ func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
 	}
 
 	// Step 2: dev-link install switches unmodified managed files to repo symlinks without --force.
-	if _, err := ProvisionAssets(ProvisionOptions{
+	rep2, err := ProvisionAssets(ProvisionOptions{
 		BuddyDir:        buddyDir,
 		HomeDir:         tmpHome,
 		Version:         "v0.1.0-dev",
@@ -232,9 +247,11 @@ func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
 		BuddyBinPath:    launcherPath,
 		DevRepo:         repoDir,
 		SkillTargetDirs: []string{skillDir},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("step 2 dev-link ProvisionAssets failed: %v", err)
 	}
+	assertLauncherActionOnce("step 2", rep2)
 	for dest, wantTarget := range map[string]string{
 		filepath.Join(buddyDir, "AGENTS.md"): filepath.Join(repoDir, "templates", "orchestrator-AGENTS.md"),
 		skillDir:                             filepath.Join(repoDir, "skills", "buddy"),
@@ -250,16 +267,18 @@ func TestProvisionAssets_RoundTripEmbeddedDevLinkEmbedded(t *testing.T) {
 	}
 
 	// Step 3: embedded upgrade (buddy update) switches symlinks back to real files without --force.
-	if _, err := ProvisionAssets(ProvisionOptions{
+	rep3, err := ProvisionAssets(ProvisionOptions{
 		BuddyDir:        buddyDir,
 		HomeDir:         tmpHome,
 		Version:         "v0.7.0",
 		BuddyCtlPath:    filepath.Join(tmpHome, ".local", "bin", "buddy-ctl"),
 		BuddyBinPath:    launcherPath,
 		SkillTargetDirs: []string{skillDir},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("step 3 embedded ProvisionAssets failed: %v", err)
 	}
+	assertLauncherActionOnce("step 3", rep3)
 	for _, p := range []string{filepath.Join(buddyDir, "AGENTS.md"), skillDir, launcherPath} {
 		fi, err := os.Lstat(p)
 		if err != nil {

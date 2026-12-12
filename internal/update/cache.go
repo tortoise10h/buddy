@@ -21,13 +21,14 @@ const (
 
 // Cache stores the latest known GitHub release check result under ~/.buddy/cache/update-check.json.
 type Cache struct {
-	SchemaVersion int    `json:"schema_version"`
-	CheckedAt     string `json:"checked_at,omitempty"`
-	LatestVersion string `json:"latest_version,omitempty"`
-	ReleaseURL    string `json:"release_url,omitempty"`
-	ETag          string `json:"etag,omitempty"`
-	LastError     string `json:"last_error,omitempty"`
-	LastErrorAt   string `json:"last_error_at,omitempty"`
+	SchemaVersion   int    `json:"schema_version"`
+	CheckedAt       string `json:"checked_at,omitempty"`
+	LatestVersion   string `json:"latest_version,omitempty"`
+	NotifiedVersion string `json:"notified_version,omitempty"`
+	ReleaseURL      string `json:"release_url,omitempty"`
+	ETag            string `json:"etag,omitempty"`
+	LastError       string `json:"last_error,omitempty"`
+	LastErrorAt     string `json:"last_error_at,omitempty"`
 }
 
 // GetCacheDir returns ~/.buddy/cache (honoring BUDDY_DIR when buddyDir is empty).

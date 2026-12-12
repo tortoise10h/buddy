@@ -244,7 +244,7 @@ While Buddy calls `buddy-ctl` automatically on your behalf, you can also run any
 | Command | Description |
 | :--- | :--- |
 | `buddy-ctl setup` | Interactive onboarding wizard (`--only <section>`, `--upgrade`, `--yes`, `--dry-run`) |
-| `buddy-ctl update` *(alias: `upgrade`)* | Check GitHub Releases and upgrade `buddy-ctl` and managed assets (`--check`, `--version`, `--dry-run`, `--force`, `--skip-setup`, `--json`) |
+| `buddy-ctl update` *(alias: `upgrade`)* | Check GitHub Releases and upgrade `buddy-ctl` and managed assets (`--check`, `--version`, `--dry-run`, `--skip-setup`, `--json`) |
 | `buddy-ctl doctor` | Diagnose installation, config, hooks, engines, and harnesses (`--fix`, `--json`, `--strict`) |
 | `buddy-ctl init` | Initialize `~/.buddy/` directory and default config/state |
 | `buddy-ctl engine` *(alias: `host`)* | Show detected host environment and active engine resolution (`--engine`, `--json`) |

@@ -119,3 +119,10 @@ func TestUpdateCmd_RefreshCacheOfflineSafe(t *testing.T) {
 		t.Fatalf("--refresh-cache must fail silently when offline, got: %v", err)
 	}
 }
+
+func TestUpdateCmd_NoForceFlag(t *testing.T) {
+	cmd := newUpdateCmd()
+	if f := cmd.Flags().Lookup("force"); f != nil {
+		t.Fatalf("expected --force flag to be removed from buddy-ctl update")
+	}
+}

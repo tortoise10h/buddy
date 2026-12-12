@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tortoise10h/buddy/internal/config"
 )
 
 func sha256Of(b []byte) string {
@@ -85,11 +87,12 @@ func TestRun_AtomicUpgradeAndNewBinarySetupHandoff(t *testing.T) {
 
 	client := &Client{APIBase: srv.URL, Repo: DefaultRepo, HTTPClient: srv.Client(), DownloadClient: srv.Client()}
 
-	// Seed an older cached update notice to verify it gets updated after upgrade.
+	// Seed an older cached update notice + notified_version to verify both clear after upgrade.
 	_ = SaveCache(buddyDir, &Cache{
-		SchemaVersion: CacheSchemaVersion,
-		CheckedAt:     time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339),
-		LatestVersion: "v0.7.0",
+		SchemaVersion:   CacheSchemaVersion,
+		CheckedAt:       time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339),
+		LatestVersion:   "v0.7.0",
+		NotifiedVersion: "v0.7.0",
 	})
 
 	res, err := Run(context.Background(), Options{
@@ -119,7 +122,11 @@ func TestRun_AtomicUpgradeAndNewBinarySetupHandoff(t *testing.T) {
 		t.Fatalf("unexpected setup args passed to new binary: %q", argsStr)
 	}
 
-	// Verify cache updated and StartupNotice no longer reports an update for v0.7.0.
+	// Verify cache updated, notified_version cleared, and StartupNotice no longer reports an update for v0.7.0.
+	afterCache, _ := LoadCache(buddyDir)
+	if afterCache.NotifiedVersion != "" {
+		t.Fatalf("expected notified_version cleared after upgrading to latest, got %q", afterCache.NotifiedVersion)
+	}
 	notice, _ := StartupNotice(StartupOptions{
 		CurrentVersion: "v0.7.0",
 		BuddyDir:       buddyDir,
@@ -440,31 +447,207 @@ func TestStartupNoticeAndRefreshCache(t *testing.T) {
 	defer srv.Close()
 
 	client := &Client{APIBase: srv.URL, Repo: DefaultRepo, HTTPClient: srv.Client()}
+	var notifyCalls []string
+	mockNotify := func(title, subtitle, message, sound string) bool {
+		if sound != "" {
+			t.Errorf("expected silent desktop notification (empty sound), got %q", sound)
+		}
+		notifyCalls = append(notifyCalls, title+"|"+subtitle+"|"+message)
+		return true
+	}
+
 	if err := RefreshCache(context.Background(), RefreshOptions{
 		CurrentVersion: "v0.6.2",
 		BuddyDir:       buddyDir,
 		Now:            func() time.Time { return now.Add(30 * time.Minute) },
+		Getenv:         func(string) string { return "" },
+		ConfigEnabled:  boolPtr(true),
 		Client:         client,
+		NotifyFn:       mockNotify,
 	}); err != nil {
 		t.Fatalf("RefreshCache 200 failed: %v", err)
 	}
 	c, _ := LoadCache(buddyDir)
-	if c.LatestVersion != "v0.8.0" || c.ETag != `W/"v0.8.0"` {
-		t.Fatalf("expected refreshed v0.8.0 cache, got %+v", c)
+	if c.LatestVersion != "v0.8.0" || c.ETag != `W/"v0.8.0"` || c.NotifiedVersion != "v0.8.0" {
+		t.Fatalf("expected refreshed v0.8.0 cache with NotifiedVersion=v0.8.0, got %+v", c)
+	}
+	if len(notifyCalls) != 1 || !strings.Contains(notifyCalls[0], "v0.6.2 → v0.8.0") {
+		t.Fatalf("expected 1 silent desktop notification for v0.8.0, got %v", notifyCalls)
 	}
 
-	// Trigger offline/500 failure after cooldown -> preserves LatestVersion v0.8.0 and sets LastErrorAt.
+	// Trigger offline/500 failure after cooldown -> preserves LatestVersion v0.8.0 and NotifiedVersion, sets LastErrorAt.
 	if err := RefreshCache(context.Background(), RefreshOptions{
 		CurrentVersion: "v0.6.2",
 		BuddyDir:       buddyDir,
 		Now:            func() time.Time { return now.Add(2 * time.Hour) },
+		Getenv:         func(string) string { return "" },
+		ConfigEnabled:  boolPtr(true),
 		Client:         client,
+		NotifyFn:       mockNotify,
 	}); err != nil {
 		t.Fatalf("RefreshCache error should be swallowed offline-safely, got: %v", err)
 	}
 	c2, _ := LoadCache(buddyDir)
-	if c2.LatestVersion != "v0.8.0" || c2.LastErrorAt == "" {
-		t.Fatalf("expected prior LatestVersion preserved with LastErrorAt recorded, got %+v", c2)
+	if c2.LatestVersion != "v0.8.0" || c2.NotifiedVersion != "v0.8.0" || c2.LastErrorAt == "" {
+		t.Fatalf("expected prior LatestVersion and NotifiedVersion preserved with LastErrorAt recorded, got %+v", c2)
+	}
+	if len(notifyCalls) != 1 {
+		t.Fatalf("expected no duplicate notification on error, got %d calls", len(notifyCalls))
+	}
+}
+
+func TestRefreshCache_DesktopNotificationDedupAndGates(t *testing.T) {
+	buddyDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", buddyDir)
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+
+	currentTag := "v0.7.0"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", fmt.Sprintf(`W/"%s"`, currentTag))
+		fmt.Fprintf(w, `{"tag_name":%q,"html_url":"https://github.com/tortoise10h/buddy/releases/tag/%s"}`, currentTag, currentTag)
+	}))
+	defer srv.Close()
+
+	client := &Client{APIBase: srv.URL, Repo: DefaultRepo, HTTPClient: srv.Client()}
+
+	notifyCount := 0
+	var lastSubtitle, lastSound string
+	mockNotify := func(title, subtitle, message, sound string) bool {
+		notifyCount++
+		lastSubtitle = subtitle
+		lastSound = sound
+		return true
+	}
+
+	// 1. First discovery of v0.7.0 triggers one silent desktop notification even when
+	// notifications.desktop_enabled is false in config.json (only update.check gates it).
+	defCfg := config.DefaultConfig()
+	if defCfg.DesktopNotificationsEnabled() {
+		t.Fatalf("expected DefaultConfig DesktopNotificationsEnabled() == false")
+	}
+	if err := config.SaveConfig(defCfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+	if err := RefreshCache(context.Background(), RefreshOptions{
+		CurrentVersion: "v0.6.2",
+		BuddyDir:       buddyDir,
+		Now:            func() time.Time { return now },
+		Getenv:         func(string) string { return "" },
+		Client:         client,
+		NotifyFn:       mockNotify,
+	}); err != nil {
+		t.Fatalf("RefreshCache 1 failed: %v", err)
+	}
+	if notifyCount != 1 || lastSubtitle != "v0.6.2 → v0.7.0" || lastSound != "" {
+		t.Fatalf("unexpected first notification: count=%d subtitle=%q sound=%q", notifyCount, lastSubtitle, lastSound)
+	}
+
+	// 2. Subsequent refresh past cooldown with same v0.7.0 deduplicates via notified_version.
+	if err := RefreshCache(context.Background(), RefreshOptions{
+		CurrentVersion: "v0.6.2",
+		BuddyDir:       buddyDir,
+		Now:            func() time.Time { return now.Add(time.Hour) },
+		Getenv:         func(string) string { return "" },
+		ConfigEnabled:  boolPtr(true),
+		Client:         client,
+		NotifyFn:       mockNotify,
+	}); err != nil {
+		t.Fatalf("RefreshCache 2 failed: %v", err)
+	}
+	if notifyCount != 1 {
+		t.Fatalf("expected deduplication for v0.7.0, got notifyCount=%d", notifyCount)
+	}
+
+	// 3. New release v0.8.0 triggers notification again.
+	currentTag = "v0.8.0"
+	if err := RefreshCache(context.Background(), RefreshOptions{
+		CurrentVersion: "v0.6.2",
+		BuddyDir:       buddyDir,
+		Now:            func() time.Time { return now.Add(2 * time.Hour) },
+		Getenv:         func(string) string { return "" },
+		ConfigEnabled:  boolPtr(true),
+		Client:         client,
+		NotifyFn:       mockNotify,
+	}); err != nil {
+		t.Fatalf("RefreshCache 3 failed: %v", err)
+	}
+	if notifyCount != 2 || lastSubtitle != "v0.6.2 → v0.8.0" {
+		t.Fatalf("expected second notification for v0.8.0, got count=%d subtitle=%q", notifyCount, lastSubtitle)
+	}
+
+	// 4. Opt-outs (BUDDY_NO_UPDATE_CHECK, CI, ConfigEnabled=false, dev build) suppress notifications.
+	currentTag = "v0.9.0"
+	cases := []struct {
+		name          string
+		ver           string
+		env           map[string]string
+		configEnabled *bool
+	}{
+		{"env_opt_out", "v0.6.2", map[string]string{"BUDDY_NO_UPDATE_CHECK": "1"}, boolPtr(true)},
+		{"ci_env", "v0.6.2", map[string]string{"CI": "true"}, boolPtr(true)},
+		{"config_disabled", "v0.6.2", nil, boolPtr(false)},
+		{"dev_build", "v0.1.0-dev", nil, boolPtr(true)},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := notifyCount
+			if err := RefreshCache(context.Background(), RefreshOptions{
+				CurrentVersion: tc.ver,
+				BuddyDir:       buddyDir,
+				Now:            func() time.Time { return now.Add(time.Duration(3+i) * time.Hour) },
+				Getenv:         func(k string) string { return tc.env[k] },
+				ConfigEnabled:  tc.configEnabled,
+				Client:         client,
+				NotifyFn:       mockNotify,
+			}); err != nil {
+				t.Fatalf("RefreshCache (%s) failed: %v", tc.name, err)
+			}
+			if notifyCount != before {
+				t.Fatalf("expected notification suppressed for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestRunNewBinarySetupUpgrade_FallbackOnLegacyBinaryWithoutBuddyBinPath(t *testing.T) {
+	dir := t.TempDir()
+	fakeBin := filepath.Join(dir, "buddy-ctl")
+	logPath := filepath.Join(dir, "invocations.log")
+
+	// Simulate a legacy <= v0.6.2 buddy-ctl that rejects --buddy-bin-path and succeeds without it.
+	script := fmt.Sprintf(`#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> %q
+for arg in "$@"; do
+  if [ "$arg" = "--buddy-bin-path" ]; then
+    echo "Error: unknown flag: --buddy-bin-path" >&2
+    exit 1
+  fi
+done
+printf '{"status":"ok","mode":"upgrade","provision":{"mode":"embedded","actions":[{"path":"/tmp/AGENTS.md","status":"updated"}]}}\n'
+`, logPath)
+	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := RunNewBinarySetupUpgrade(context.Background(), fakeBin, filepath.Join(dir, "buddy"))
+	if err != nil {
+		t.Fatalf("expected fallback retry to succeed on legacy binary, got: %v", err)
+	}
+	if res == nil || res.Status != "ok" || res.Mode != "upgrade" {
+		t.Fatalf("unexpected setup result: %+v", res)
+	}
+
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("failed to read invocation log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 invocations (first with --buddy-bin-path, retry without), got %d:\n%s", len(lines), string(logBytes))
+	}
+	if !strings.Contains(lines[0], "--buddy-bin-path") || strings.Contains(lines[1], "--buddy-bin-path") {
+		t.Fatalf("unexpected retry sequence:\n1: %s\n2: %s", lines[0], lines[1])
 	}
 }
 

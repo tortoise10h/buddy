@@ -19,7 +19,6 @@ func newUpdateCmd() *cobra.Command {
 		checkOnly       bool
 		targetVersion   string
 		dryRun          bool
-		force           bool
 		skipSetup       bool
 		allowUnverified bool
 		assumeYes       bool
@@ -76,7 +75,6 @@ preserving user customizations.`,
 				TargetVersion:   targetVersion,
 				CheckOnly:       checkOnly,
 				DryRun:          dryRun,
-				Force:           force,
 				SkipSetup:       skipSetup,
 				AllowUnverified: allowUnverified,
 				ProgressOut:     progressOut,
@@ -99,7 +97,6 @@ preserving user customizations.`,
 	cmd.Flags().BoolVar(&checkOnly, "check", false, "Check current vs. latest release without modifying files")
 	cmd.Flags().StringVar(&targetVersion, "version", "", "Install a specific release tag (e.g. v0.7.0)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview planned binary and asset changes without writing files")
-	cmd.Flags().BoolVar(&force, "force", false, "Reinstall even if already on target version and allow backing up + overwriting customized managed files")
 	cmd.Flags().BoolVar(&skipSetup, "skip-setup", false, "Upgrade binary only; skip refreshing managed assets")
 	cmd.Flags().BoolVar(&allowUnverified, "allow-unverified", false, "Allow installing a legacy release that does not publish checksums.txt")
 	cmd.Flags().BoolVarP(&assumeYes, "yes", "y", false, "Run non-interactively (default behavior)")

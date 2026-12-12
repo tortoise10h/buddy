@@ -136,25 +136,6 @@ func ProvisionAssets(opts ProvisionOptions) (*ProvisionReport, error) {
 		DryRun: opts.DryRun,
 	}
 
-	// 4. Optional buddy launcher script (~/.local/bin/buddy)
-	if launcherDest := strings.TrimSpace(opts.BuddyBinPath); launcherDest != "" {
-		launcherDest = ExpandPath(launcherDest, opts.HomeDir)
-		if mode == "dev-link" {
-			src := filepath.Join(devRepo, "bin", "buddy")
-			act, err := ensureSymlink(launcherDest, src, manifest, opts.Force, opts.DryRun, nowFn)
-			if err != nil {
-				return nil, err
-			}
-			report.Actions = append(report.Actions, act)
-		} else {
-			act, err := ensureManagedFile(launcherDest, "bin/buddy", buddy.BuddyLauncherScript, 0755, manifest, opts.Force, opts.DryRun, nowFn)
-			if err != nil {
-				return nil, err
-			}
-			report.Actions = append(report.Actions, act)
-		}
-	}
-
 	if !opts.DryRun {
 		if err := os.MkdirAll(filepath.Join(opts.BuddyDir, ".agents"), 0755); err != nil {
 			return nil, fmt.Errorf("failed to create %s/.agents: %w", opts.BuddyDir, err)
@@ -212,26 +193,7 @@ func ProvisionAssets(opts ProvisionOptions) (*ProvisionReport, error) {
 			} else {
 				// If targetDir is currently a symlink (e.g. from legacy install.sh), replace with a real dir
 				if fi, lerr := os.Lstat(targetDir); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-					// 4. Optional buddy launcher script (~/.local/bin/buddy)
-	if launcherDest := strings.TrimSpace(opts.BuddyBinPath); launcherDest != "" {
-		launcherDest = ExpandPath(launcherDest, opts.HomeDir)
-		if mode == "dev-link" {
-			src := filepath.Join(devRepo, "bin", "buddy")
-			act, err := ensureSymlink(launcherDest, src, manifest, opts.Force, opts.DryRun, nowFn)
-			if err != nil {
-				return nil, err
-			}
-			report.Actions = append(report.Actions, act)
-		} else {
-			act, err := ensureManagedFile(launcherDest, "bin/buddy", buddy.BuddyLauncherScript, 0755, manifest, opts.Force, opts.DryRun, nowFn)
-			if err != nil {
-				return nil, err
-			}
-			report.Actions = append(report.Actions, act)
-		}
-	}
-
-	if !opts.DryRun {
+					if !opts.DryRun {
 						if err := os.Remove(targetDir); err != nil {
 							return nil, fmt.Errorf("failed to remove legacy skill symlink %s: %w", targetDir, err)
 						}

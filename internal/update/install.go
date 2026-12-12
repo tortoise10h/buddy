@@ -147,36 +147,48 @@ func ReplaceBinaryAtomic(
 }
 
 // RunNewBinarySetupUpgrade invokes the newly installed buddy-ctl binary to refresh managed assets silently.
-func RunNewBinarySetupUpgrade(ctx context.Context, buddyCtlPath, buddyBinPath string, force bool) (*setup.Result, error) {
-	args := []string{
+// When rolling back to a legacy release (<= v0.6.2) that does not support --buddy-bin-path, it retries without that flag.
+func RunNewBinarySetupUpgrade(ctx context.Context, buddyCtlPath, buddyBinPath string) (*setup.Result, error) {
+	baseArgs := []string{
 		"setup",
 		"--upgrade",
 		"--buddy-ctl-path", buddyCtlPath,
 		"--json",
 	}
-	if strings.TrimSpace(buddyBinPath) != "" {
+	hasBinPath := strings.TrimSpace(buddyBinPath) != ""
+	args := append([]string(nil), baseArgs...)
+	if hasBinPath {
 		args = append(args, "--buddy-bin-path", buddyBinPath)
 	}
-	if force {
-		args = append(args, "--force")
+
+	stdout, detail, err := execSetupUpgrade(ctx, buddyCtlPath, args)
+	if err != nil && hasBinPath && strings.Contains(detail, "unknown flag: --buddy-bin-path") {
+		stdout, detail, err = execSetupUpgrade(ctx, buddyCtlPath, baseArgs)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("post-upgrade asset refresh failed: %w (%s)", err, detail)
 	}
 
+	var res setup.Result
+	if err := json.Unmarshal(stdout, &res); err != nil {
+		return nil, fmt.Errorf("failed to parse setup --upgrade JSON output: %w", err)
+	}
+	return &res, nil
+}
+
+func execSetupUpgrade(ctx context.Context, buddyCtlPath string, args []string) ([]byte, string, error) {
 	cmd := exec.CommandContext(ctx, buddyCtlPath, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if err != nil {
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {
 			detail = strings.TrimSpace(stdout.String())
 		}
-		return nil, fmt.Errorf("post-upgrade asset refresh failed: %w (%s)", err, detail)
+		return nil, detail, err
 	}
-
-	var res setup.Result
-	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
-		return nil, fmt.Errorf("failed to parse setup --upgrade JSON output: %w", err)
-	}
-	return &res, nil
+	return stdout.Bytes(), "", nil
 }
