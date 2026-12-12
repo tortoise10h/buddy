@@ -27,7 +27,7 @@ type CandidateRoot struct {
 	Configured  bool   `json:"configured"`
 }
 
-// SkillTarget describes an agent skill directory where skills/buddy/SKILL.md can be installed.
+// SkillTarget describes an agent skill directory where Buddy skills (buddy, buddy-config) can be installed.
 type SkillTarget struct {
 	Name          string `json:"name"`
 	Dir           string `json:"dir"`

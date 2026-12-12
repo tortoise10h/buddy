@@ -140,6 +140,9 @@ func TestRun_InteractiveWizardAddDirLoopAndPerEngineConfig(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tmpHome, ".agents", "skills", "buddy", "SKILL.md")); err != nil {
 		t.Fatalf("universal SKILL.md not created: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(tmpHome, ".agents", "skills", "buddy-config", "SKILL.md")); err != nil {
+		t.Fatalf("universal buddy-config SKILL.md not created: %v", err)
+	}
 }
 
 func TestDeriveDefaultEngine_PrefersHostThenFirstInstalled(t *testing.T) {
