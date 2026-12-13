@@ -22,9 +22,11 @@ func (d *dummyEngine) OpenDevSplit(ctx context.Context, s, b, c, cmd string) (st
 func TestRegistry_MultiEngine(t *testing.T) {
 	reg := NewRegistry("rex")
 	rexEng := &dummyEngine{name: "rex"}
+	herdrEng := &dummyEngine{name: "herdr"}
 	t3Eng := &dummyEngine{name: "t3"}
 
 	reg.Register("rex", rexEng)
+	reg.Register("herdr", herdrEng)
 	reg.Register("t3", t3Eng)
 
 	// 1. Default should resolve to rex
@@ -36,7 +38,16 @@ func TestRegistry_MultiEngine(t *testing.T) {
 		t.Errorf("expected rex, got %s", eng.Name())
 	}
 
-	// 2. Explicit t3
+	// 2. Explicit herdr
+	eng, err = reg.Get("herdr")
+	if err != nil {
+		t.Fatalf("failed to get herdr engine: %v", err)
+	}
+	if eng.Name() != "herdr" {
+		t.Errorf("expected herdr, got %s", eng.Name())
+	}
+
+	// 3. Explicit t3
 	eng, err = reg.Get("t3")
 	if err != nil {
 		t.Fatalf("failed to get t3 engine: %v", err)

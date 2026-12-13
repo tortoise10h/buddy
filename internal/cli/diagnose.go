@@ -102,7 +102,7 @@ func newDiagnoseCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&project, "project", "p", "", "Project name")
 	cmd.Flags().StringVarP(&task, "task", "t", "", "Task slug")
 	cmd.Flags().IntVarP(&lines, "lines", "n", 300, "Number of trailing lines to analyze")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }

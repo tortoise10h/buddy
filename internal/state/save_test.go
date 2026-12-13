@@ -200,3 +200,84 @@ func TestState_PerEnginePathsAndFreshStart(t *testing.T) {
 		t.Errorf("expected t3 state file to exist: %v", err)
 	}
 }
+
+func TestState_HerdrAndKnownEngines(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", tmpDir)
+
+	known := KnownEngines()
+	wantKnown := []string{"rex", "herdr", "t3", "opencode"}
+	if len(known) != len(wantKnown) {
+		t.Fatalf("KnownEngines() = %v, want %v", known, wantKnown)
+	}
+	for i, eng := range wantKnown {
+		if known[i] != eng {
+			t.Fatalf("KnownEngines()[%d] = %q, want %q", i, known[i], eng)
+		}
+	}
+
+	if got := NormalizeEngine("  HERDR "); got != "herdr" {
+		t.Errorf("NormalizeEngine(\"  HERDR \") = %q, want \"herdr\"", got)
+	}
+	wantPath := filepath.Join(tmpDir, "state", "herdr.json")
+	if got := GetStatePathForEngine("herdr"); got != wantPath {
+		t.Errorf("GetStatePathForEngine(\"herdr\") = %q, want %q", got, wantPath)
+	}
+	wantSeen := filepath.Join(tmpDir, "state", ".herdr_seen.json")
+	if got := GetStateSeenPathForEngine("herdr"); got != wantSeen {
+		t.Errorf("GetStateSeenPathForEngine(\"herdr\") = %q, want %q", got, wantSeen)
+	}
+
+	if err := MutateStateForEngine("herdr", func(s *State) error {
+		s.RecordTask("buddy", "/tmp/buddy", "hc:buddy", "buddy", TaskState{
+			TaskSlug:     "feat-herdr",
+			Engine:       "herdr",
+			WindowID:     "t7",
+			AgentBlockID: "t7",
+			Status:       "running",
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("MutateStateForEngine(herdr) failed: %v", err)
+	}
+
+	if err := MutateStateForEngine("rex", func(s *State) error {
+		s.RecordTask("buddy", "/tmp/buddy", "session:rex-1", "buddy", TaskState{
+			TaskSlug:     "feat-rex",
+			Engine:       "rex",
+			WindowID:     "win-1",
+			AgentBlockID: "blk-1",
+			Status:       "running",
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("MutateStateForEngine(rex) failed: %v", err)
+	}
+
+	herdrState, err := LoadStateForEngine("herdr")
+	if err != nil {
+		t.Fatalf("LoadStateForEngine(herdr) failed: %v", err)
+	}
+	herdrProj, err := herdrState.FindProject("buddy")
+	if err != nil {
+		t.Fatalf("herdr state missing buddy project: %v", err)
+	}
+	task, err := herdrProj.FindTask("feat-herdr")
+	if err != nil {
+		t.Fatalf("herdr state missing feat-herdr task: %v", err)
+	}
+	if task.GetEngine() != "herdr" || task.WindowID != "t7" || task.AgentBlockID != "t7" {
+		t.Errorf("unexpected herdr task: %+v", task)
+	}
+	if _, ok := herdrState.Projects["buddy"].Tasks["feat-rex"]; ok {
+		t.Errorf("herdr state should not contain rex task")
+	}
+
+	engines, err := ListStateEngines()
+	if err != nil {
+		t.Fatalf("ListStateEngines failed: %v", err)
+	}
+	if len(engines) != 2 || engines[0] != "herdr" || engines[1] != "rex" {
+		t.Errorf("expected [herdr rex], got %v", engines)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/tortoise10h/buddy/internal/backend"
 )
@@ -16,8 +17,10 @@ import (
 type Runner func(ctx context.Context, name string, args ...string) (string, error)
 
 type RexBackend struct {
-	binPath string
-	runner  Runner
+	binPath             string
+	runner              Runner
+	pasteSubmitDelay    time.Duration
+	pasteSubmitDelaySet bool
 }
 
 func NewRexBackend(opts ...func(*RexBackend)) *RexBackend {
@@ -40,6 +43,15 @@ func WithRunner(r Runner) func(*RexBackend) {
 func WithBinPath(p string) func(*RexBackend) {
 	return func(b *RexBackend) {
 		b.binPath = p
+	}
+}
+
+// WithPasteSubmitDelay overrides the pause inserted between bracketed-paste text delivery
+// and a follow-up key/Enter press in Send. Pass 0 to disable the pause.
+func WithPasteSubmitDelay(d time.Duration) func(*RexBackend) {
+	return func(b *RexBackend) {
+		b.pasteSubmitDelay = d
+		b.pasteSubmitDelaySet = true
 	}
 }
 
@@ -273,10 +285,55 @@ func (r *RexBackend) Capture(ctx context.Context, sessionID, blockID string, lin
 	return strings.Join(allLines, "\n"), nil
 }
 
+const (
+	bracketedPasteStart = "\x1b[200~"
+	bracketedPasteEnd   = "\x1b[201~"
+
+	// defaultPasteSubmitDelay gives TUI agents time to process short bracketed pastes
+	// asynchronously before the submit key arrives.
+	defaultPasteSubmitDelay = 150 * time.Millisecond
+	// defaultMultilinePasteSubmitDelay gives TUI agents (such as OpenCode's async
+	// attachment resolution and "[Pasted ~N lines]" extmark insertion) enough time to
+	// materialize the pasted prompt before Enter is sent.
+	defaultMultilinePasteSubmitDelay = 500 * time.Millisecond
+)
+
+func wrapBracketedPaste(text string) string {
+	if text == "" {
+		return ""
+	}
+	if strings.HasPrefix(text, bracketedPasteStart) && strings.HasSuffix(text, bracketedPasteEnd) {
+		return text
+	}
+	return bracketedPasteStart + text + bracketedPasteEnd
+}
+
+func (r *RexBackend) pasteSubmitDelayFor(text string) time.Duration {
+	if r.pasteSubmitDelaySet {
+		return r.pasteSubmitDelay
+	}
+	if strings.ContainsAny(text, "\r\n") || len(text) > 150 {
+		return defaultMultilinePasteSubmitDelay
+	}
+	return defaultPasteSubmitDelay
+}
+
 func (r *RexBackend) Send(ctx context.Context, sessionID, blockID string, input backend.Input) error {
 	if input.Text != "" {
-		if _, err := r.runRex(ctx, "send", "-s", sessionID, "-b", blockID, input.Text); err != nil {
+		payload := wrapBracketedPaste(input.Text)
+		if _, err := r.runRex(ctx, "send", "-s", sessionID, "-b", blockID, payload); err != nil {
 			return err
+		}
+		if input.Key != "" || input.Enter {
+			if delay := r.pasteSubmitDelayFor(input.Text); delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case <-timer.C:
+				}
+			}
 		}
 	}
 	if input.Key != "" {
@@ -298,8 +355,12 @@ func (r *RexBackend) Close(ctx context.Context, sessionID, windowID string) erro
 }
 
 func (r *RexBackend) Focus(ctx context.Context, sessionID, windowID string) error {
-	_, _ = r.runRex(ctx, "window", "focus", "-s", sessionID, windowID)
-	_, err := r.runRex(ctx, "focus", windowID)
+	args := []string{"focus"}
+	if sessionID != "" {
+		args = append(args, "-s", sessionID)
+	}
+	args = append(args, windowID)
+	_, err := r.runRex(ctx, args...)
 	return err
 }
 

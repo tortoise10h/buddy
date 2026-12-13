@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/tortoise10h/buddy/internal/backend"
@@ -54,7 +55,7 @@ func newSendCmd() *cobra.Command {
 			}
 
 			var recWatch string
-			if text != "" && projName != "" && taskSlug != "" {
+			if (text != "" || strings.EqualFold(strings.TrimSpace(key), "enter")) && projName != "" && taskSlug != "" {
 				var updatedState *state.State
 				_ = state.MutateStateForEngine(engName, func(s *state.State) error {
 					if p, pErr := s.FindProject(projName); pErr == nil {
@@ -93,7 +94,7 @@ func newSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&text, "text", "", "Text to send to the pane")
 	cmd.Flags().StringVar(&key, "key", "", "Key or shortcut to send (e.g. enter, ctrl+c, esc)")
 	cmd.Flags().BoolVar(&noEnter, "no-enter", false, "Do not press enter after typing text")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 
 	return cmd
 }

@@ -136,7 +136,7 @@ func newInitCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&force, "force", false, "Force overwrite existing config and state")
-	cmd.Flags().StringVar(&defaultEngine, "default-engine", "", "Default execution engine (rex, wezterm, t3, opencode)")
+	cmd.Flags().StringVar(&defaultEngine, "default-engine", "", "Default execution engine (rex, herdr, t3, opencode)")
 	cmd.Flags().StringVar(&orchestratorAgent, "orchestrator-agent", "", "Default terminal orchestrator agent (e.g. agy, opencode)")
 	cmd.Flags().StringVar(&workerAgent, "worker-agent", "", "Default terminal worker agent (e.g. agy, pi)")
 	cmd.Flags().StringVar(&t3Provider, "t3-provider", "", "Default T3 provider (e.g. antigravity, anthropic)")

@@ -8,6 +8,7 @@ import (
 
 	"github.com/tortoise10h/buddy/internal/backend"
 	"github.com/tortoise10h/buddy/internal/backend/t3"
+	"github.com/tortoise10h/buddy/internal/worktree"
 )
 
 // T3Runner defines the t3 CLI operations used by T3Engine.
@@ -49,12 +50,15 @@ func (e *T3Engine) Dispatch(ctx context.Context, req DispatchRequest) (*Dispatch
 		return nil, fmt.Errorf("t3 dispatch: prompt is required")
 	}
 
-	provider, model := parseProviderModel(req.AgentCmd)
+	provider, model := parseProviderModelSpec(req.Model)
+	if provider == "" || model == "" {
+		provider, model = parseProviderModel(req.AgentCmd)
+	}
 	if provider == "" || model == "" {
 		provider, model = resolveEnvProviderModel()
 	}
 	if provider == "" || model == "" {
-		return nil, fmt.Errorf("t3 dispatch: missing provider/model. Set engines.t3.provider and engines.t3.model in ~/.buddy/config.json (via 'buddy-ctl config set'), pass --agent <provider>/<model>, or set BUDDY_T3_MODEL=<provider>/<model>")
+		return nil, fmt.Errorf("t3 dispatch: missing provider/model. Set engines.t3.provider and engines.t3.model in ~/.buddy/config.json (via 'buddy-ctl config set'), pass --model <provider>/<model> (or --agent <provider>/<model>), or set BUDDY_T3_MODEL=<provider>/<model>")
 	}
 
 	if err := e.runner.ProjectAdd(ctx, req.ProjectPath, req.ProjectName); err != nil && !isProjectAlreadyExistsError(err) {
@@ -67,21 +71,50 @@ func (e *T3Engine) Dispatch(ctx context.Context, req DispatchRequest) (*Dispatch
 		Provider:    provider,
 		Model:       model,
 	}
+	if req.Worktree != nil && req.Worktree.Enabled {
+		opts.Worktree = req.Worktree.BaseRef
+		if opts.Worktree == "" {
+			opts.Worktree = "HEAD"
+		}
+		opts.Branch = req.Worktree.Branch
+	}
 	out, err := e.runner.ThreadStart(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("t3 thread start: %w", err)
 	}
 
-	return &DispatchResult{
+	res := &DispatchResult{
 		SessionID: out.ProjectID,
 		WindowID:  out.ThreadID,
 		BlockID:   out.ThreadID,
+		Cwd:       req.ProjectPath,
 		PickedUp:  true,
 		Extra: map[string]any{
 			"backend": "t3",
 			"run_id":  out.RunID,
 		},
-	}, nil
+	}
+
+	if req.Worktree != nil && req.Worktree.Enabled {
+		branch := out.Branch
+		if branch == "" {
+			branch = opts.Branch
+		}
+		wtPath := strings.TrimSpace(out.WorktreePath)
+		if wtPath == "" && branch != "" {
+			if found, fErr := worktree.FindWorktreeByBranch(ctx, req.ProjectPath, branch); fErr == nil && found != nil {
+				wtPath = found.Path
+			}
+		}
+		if wtPath != "" {
+			res.Cwd = wtPath
+			res.WorktreePath = wtPath
+		}
+		res.Branch = branch
+		res.WorktreeOwner = "engine"
+	}
+
+	return res, nil
 }
 
 // Send delivers a follow-up text message to an existing T3 thread.
@@ -435,6 +468,19 @@ func (e *T3Engine) Focus(ctx context.Context, sessionID, windowID string) error 
 	return nil
 }
 
+func (e *T3Engine) WorktreeCapability() WorktreeCapability {
+	return WorktreeNativeEngine
+}
+
+func (e *T3Engine) RemoveWorktree(ctx context.Context, sessionID, projectPath, worktreePath string, force bool) error {
+	_, err := worktree.Remove(ctx, worktree.RemoveOptions{
+		MainRepoPath: projectPath,
+		WorktreePath: worktreePath,
+		Force:        force,
+	})
+	return err
+}
+
 func (e *T3Engine) OpenDevSplit(ctx context.Context, sessionID, blockID, cwd, cmd string) (string, error) {
 	return "", &ErrNotImplemented{
 		Engine:    "t3",
@@ -452,12 +498,26 @@ func isProjectAlreadyExistsError(err error) bool {
 }
 
 func resolveEnvProviderModel() (string, string) {
-	if env := strings.TrimSpace(os.Getenv("BUDDY_T3_MODEL")); env != "" {
-		if p, m, ok := strings.Cut(env, "/"); ok && p != "" && m != "" {
-			return p, m
+	for _, key := range []string{"BUDDY_T3_MODEL", "BUDDY_MODEL"} {
+		if env := strings.TrimSpace(os.Getenv(key)); env != "" {
+			if p, m := parseProviderModelSpec(env); p != "" && m != "" {
+				return p, m
+			}
 		}
 	}
 	return "", ""
+}
+
+func parseProviderModelSpec(spec string) (string, string) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return "", ""
+	}
+	provider, model, ok := strings.Cut(spec, "/")
+	if !ok || strings.TrimSpace(provider) == "" || strings.TrimSpace(model) == "" {
+		return "", ""
+	}
+	return strings.TrimSpace(provider), strings.TrimSpace(model)
 }
 
 // parseProviderModel extracts a <provider>/<model> pair from AgentCmd.
@@ -467,10 +527,5 @@ func parseProviderModel(agentCmd []string) (string, string) {
 	if len(agentCmd) == 0 {
 		return "", ""
 	}
-	spec := strings.TrimSpace(agentCmd[0])
-	provider, model, ok := strings.Cut(spec, "/")
-	if !ok || provider == "" || model == "" {
-		return "", ""
-	}
-	return provider, model
+	return parseProviderModelSpec(agentCmd[0])
 }

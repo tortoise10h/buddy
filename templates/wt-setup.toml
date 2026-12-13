@@ -1,0 +1,68 @@
+# Buddy Worktree Setup Manifest (Sample Template)
+#
+# Copy this file to `<your-repo>/.wt/setup.toml` to customize how Buddy
+# prepares isolated git worktrees (during `buddy-ctl dispatch`, `task start`,
+# `batch`, or `buddy-ctl worktree setup`).
+#
+# Every section is optional — omit any section to keep Buddy's built-in defaults.
+# Values in copied `.env*` files are never logged to `.buddy-setup.log`.
+
+version = 1
+
+[env]
+# Glob patterns (relative to the main repo root) to copy into each worktree.
+# Default: [".env", ".env.local"]
+copy = [".env", ".env.local"]
+
+# Filenames or relative paths to never copy into worktrees.
+# Default: [".env.production", ".env.prod"]
+ignore = [".env.production", ".env.prod"]
+
+# Optional list of required env keys to document/track for this repo.
+# required_keys = ["DATABASE_URL"]
+
+[ports]
+# Environment variables rewritten in copied env files with unique ports per worktree.
+# `COMPOSE_PROJECT_NAME` is also automatically suffixed with `_<task_slug>` if present.
+# Default: ["PORT", "VITE_PORT"]
+vars = ["PORT", "VITE_PORT"]
+
+# Starting port and increment per concurrent worktree slot.
+# Defaults fall back to `~/.buddy/config.json` (`worktree.port_base` = 3010, `worktree.port_step` = 10).
+base = 3010
+step = 10
+
+[clone]
+# Directories to seed instantaneously via macOS APFS copy-on-write (`cp -R -c`).
+# Python virtualenvs (`.venv`, `venv`, `virtualenv`) are always skipped automatically
+# because they embed absolute interpreter paths.
+# Default: ["node_modules"]
+paths = ["node_modules"]
+
+# Lockfiles whose SHA-256 checksum must match between the main repo and the new
+# worktree before APFS cloning is allowed.
+# Default: ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb"]
+validate_against = [
+  "pnpm-lock.yaml",
+  "package-lock.json",
+  "yarn.lock",
+  "bun.lockb",
+]
+
+[install]
+# Fallback dependency install command run inside the worktree when APFS cloning
+# did not apply (e.g. lockfile changed, Linux, or missing main `node_modules`).
+# command = "pnpm install --frozen-lockfile"
+
+[prepare]
+# Ordered post-install commands run inside the worktree via `/bin/sh -lc`.
+# commands = [
+#   "pnpm exec prisma generate",
+# ]
+
+[hooks]
+# Optional shell command run after `[prepare]` finishes during worktree setup.
+# on_create = "echo Worktree ready"
+# Reserved lifecycle hooks (parsed for forward compatibility):
+# on_ready = ""
+# on_remove = ""

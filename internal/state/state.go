@@ -17,9 +17,13 @@ type TaskState struct {
 	AgentBlockID   string  `json:"agent_block_id"`
 	DevBlockID     *string `json:"dev_block_id,omitempty"`
 	Agent          string  `json:"agent,omitempty"`
-	Cwd            string  `json:"cwd,omitempty"`
-	WorktreePath   *string `json:"worktree_path,omitempty"`
-	Branch         *string `json:"branch,omitempty"`
+	Model          string  `json:"model,omitempty"`
+	Cwd            string         `json:"cwd,omitempty"`
+	WorktreePath   *string        `json:"worktree_path,omitempty"`
+	Branch         *string        `json:"branch,omitempty"`
+	WorktreeOwner  string         `json:"worktree_owner,omitempty"`
+	BaseRef        string         `json:"base_ref,omitempty"`
+	Ports          map[string]int `json:"ports,omitempty"`
 	Status         string  `json:"status"`
 	Origin         string  `json:"origin,omitempty"`
 	InitialPrompt  *string `json:"initial_prompt,omitempty"`
@@ -40,6 +44,7 @@ type UntrackedWindow struct {
 	WindowID       string `json:"window_id"`
 	Label          string `json:"label"`
 	BlockID        string `json:"block_id,omitempty"`
+	Cwd            string `json:"cwd,omitempty"`
 	DetectedStatus string `json:"detected_status,omitempty"`
 	Summary        string `json:"summary,omitempty"`
 }
@@ -76,6 +81,11 @@ func GetBuddyDir() string {
 // GetStateDir returns the directory for per-engine state files (~/.buddy/state).
 func GetStateDir() string {
 	return filepath.Join(GetBuddyDir(), "state")
+}
+
+// KnownEngines returns the built-in Buddy engine names in canonical order.
+func KnownEngines() []string {
+	return []string{"rex", "herdr", "t3", "opencode"}
 }
 
 // NormalizeEngine normalizes an engine name, defaulting empty to "rex".

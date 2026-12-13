@@ -14,6 +14,11 @@ func nowISO() string {
 	return time.Now().Format("2006-01-02T15:04:05.999999-07:00")
 }
 
+// WithLockFile acquires an exclusive advisory file lock on lockPath while executing fn.
+func WithLockFile(lockPath string, fn func() error) error {
+	return withLockFile(lockPath, fn)
+}
+
 // withLockFile acquires an exclusive advisory file lock on lockPath while executing fn.
 func withLockFile(lockPath string, fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0755); err != nil {

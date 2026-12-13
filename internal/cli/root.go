@@ -15,12 +15,12 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:   "buddy-ctl",
-	Short: "Controller CLI for Buddy, the multi-project Rex terminal orchestrator.",
-	Long:  "Controller CLI for Buddy, the multi-project Rex terminal orchestrator.",
+	Short: "Controller CLI for Buddy, the multi-project terminal & agent orchestrator.",
+	Long:  "Controller CLI for Buddy, the multi-project terminal & agent orchestrator.",
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 		cmd.Flags().VisitAll(func(f *pflag.Flag) {
 			if !f.Changed {
-				_ = f.Value.Set(f.DefValue)
+				resetFlagToDefault(f)
 			}
 		})
 	},
@@ -29,16 +29,26 @@ var rootCmd = &cobra.Command{
 	},
 }
 
+func resetFlagToDefault(f *pflag.Flag) {
+	if sv, ok := f.Value.(pflag.SliceValue); ok {
+		if f.DefValue == "[]" || f.DefValue == "" {
+			_ = sv.Replace(nil)
+			return
+		}
+	}
+	_ = f.Value.Set(f.DefValue)
+}
+
 func resetCommandTreeFlags(cmd *cobra.Command) {
 	if cmd == nil {
 		return
 	}
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		_ = f.Value.Set(f.DefValue)
+		resetFlagToDefault(f)
 		f.Changed = false
 	})
 	cmd.PersistentFlags().VisitAll(func(f *pflag.Flag) {
-		_ = f.Value.Set(f.DefValue)
+		resetFlagToDefault(f)
 		f.Changed = false
 	})
 	for _, sub := range cmd.Commands() {
@@ -68,21 +78,27 @@ func init() {
 	rootCmd.SetVersionTemplate("buddy-ctl {{.Version}}\n")
 
 	rootCmd.AddCommand(newVersionCmd())
+	rootCmd.AddCommand(newUpdateCmd())
 	rootCmd.AddCommand(newInitCmd())
+	rootCmd.AddCommand(newSetupCmd())
+	rootCmd.AddCommand(newDoctorCmd())
 	rootCmd.AddCommand(newConfigCmd())
 	rootCmd.AddCommand(newProjectsCmd())
 	rootCmd.AddCommand(newEnsureSessionCmd())
 	rootCmd.AddCommand(newDispatchCmd())
 	rootCmd.AddCommand(newTaskCmd())
+	rootCmd.AddCommand(newWorktreeCmd())
 	rootCmd.AddCommand(newCaptureCmd())
 	rootCmd.AddCommand(newSendCmd())
 	rootCmd.AddCommand(newDemoCmd())
 	rootCmd.AddCommand(newFocusCmd())
 	rootCmd.AddCommand(newStatusCmd())
 	rootCmd.AddCommand(newWatchCmd())
+	rootCmd.AddCommand(newWaitCmd())
 	rootCmd.AddCommand(newNotifyCmd())
 	rootCmd.AddCommand(newDiagnoseCmd())
 	rootCmd.AddCommand(newEngineCmd())
+	rootCmd.AddCommand(newModelsCmd())
 	rootCmd.AddCommand(newBatchCmd())
 	rootCmd.AddCommand(newContextInjectCmd())
 

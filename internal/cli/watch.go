@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/tortoise10h/buddy/internal/backend"
+	"github.com/tortoise10h/buddy/internal/config"
 	"github.com/tortoise10h/buddy/internal/engine"
 	"github.com/tortoise10h/buddy/internal/notify"
 	"github.com/tortoise10h/buddy/internal/state"
@@ -29,7 +30,7 @@ var (
 	inputQuestionRe     = regexp.MustCompile(`(?i)^(?:(?:\[\?\]|\?)\s+.*|\s*(?:do\s+you\s+want\s+to|would\s+you\s+(?:like|prefer)|what\s+would\s+you\s+like|which\s+(?:one|option)|please\s+confirm|press\s+enter\s+to\s+continue|(?:select|choose)\s+(?:an?\s+)?(?:option|action|mode):?|clarification\s+needed|approval\s+needed|proceed\s*\?).*|.*(?:\[y/n\]|\(y/n\)|\[yes/no\]|\(yes/no\)).*$)`)
 	questionSentenceRe  = regexp.MustCompile(`(?i)^(?:which|what|how|where|when|who|should|can|could|would|do|does|did|is|are|will|may|shall)\s+.*\?$`)
 
-	workingRe = regexp.MustCompile(`[\x{2800}-\x{28ff}⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒]|(?i)(?:running\s+command|thought\s+for|thinking\.\.\.|esc\s+to\s+cancel)`)
+	workingRe = regexp.MustCompile(`[\x{2800}-\x{28ff}⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒]|(?i)(?:running\s+command|thought\s+for|thinking\.\.\.|esc\s+to\s+cancel|esc\s+(?:again\s+to\s+)?interrupt)`)
 
 	idlePromptLineRe = regexp.MustCompile(`(?i)^(?:[>❯›]\s*(?:type a message|ask anything)?|type a message|ask anything)\s*$`)
 
@@ -39,6 +40,11 @@ var (
 	// syncRexFn is injectable for testing to reconcile state with live Rex sessions.
 	syncRexFn = func(ctx context.Context) error {
 		return reconcileRexWithBackend(ctx, defaultRexBackend())
+	}
+
+	// syncHerdrFn is injectable for testing to reconcile state with live Herdr terminals.
+	syncHerdrFn = func(ctx context.Context) error {
+		return reconcileTerminalBackend(ctx, "herdr", defaultHerdrBackend())
 	}
 )
 
@@ -100,6 +106,8 @@ func isChromeLine(line string) bool {
 	lower := strings.ToLower(trimmed)
 	if strings.Contains(lower, "? for shortcuts") ||
 		strings.Contains(lower, "esc to cancel") ||
+		strings.Contains(lower, "esc interrupt") ||
+		strings.Contains(lower, "esc again to interrupt") ||
 		strings.Contains(lower, "esc to dismiss") ||
 		strings.Contains(lower, "press enter to dismiss") ||
 		strings.Contains(lower, "ctrl+o to expand") ||
@@ -116,6 +124,10 @@ func isChromeLine(line string) bool {
 		strings.HasPrefix(lower, "welcome to claude") ||
 		strings.HasPrefix(lower, "antigravity v") ||
 		strings.HasPrefix(lower, "opencode v") ||
+		strings.HasPrefix(lower, "/update to install ") ||
+		strings.Contains(lower, "shift+tab agents") ||
+		strings.Contains(lower, "ctrl+p commands") ||
+		strings.Contains(lower, "mcp /mcps") ||
 		strings.Contains(lower, "type a message") ||
 		strings.Contains(lower, "ask anything") {
 		return true
@@ -145,8 +157,20 @@ func isIdlePromptChrome(line string) bool {
 		strings.HasPrefix(lower, "auto ·") ||
 		strings.HasPrefix(lower, "auto •") ||
 		strings.Contains(lower, "auto ·") ||
+		strings.Contains(lower, "shift+tab agents") ||
+		strings.Contains(lower, "ctrl+p commands") ||
 		strings.Contains(lower, "type a message") ||
 		strings.Contains(lower, "ask anything")
+}
+
+func detectUnsubmittedPrompt(raw string) (string, bool) {
+	if pasted := engine.FindUnsubmittedPaste(raw, ""); pasted != "" {
+		return fmt.Sprintf("Prompt pasted (%s) but not submitted", pasted), true
+	}
+	if engine.IsOpenCodeHomeSplash(raw) {
+		return "OpenCode is idle on home/splash screen (prompt not submitted)", true
+	}
+	return "", false
 }
 
 func paneState(raw string) (filtered []string, working bool, idlePrompt bool) {
@@ -427,6 +451,7 @@ type watchRunner struct {
 	timeout       time.Duration
 	debounceCount int
 	notifyEnabled bool
+	notifySound   string
 	untilSet      map[string]bool
 
 	startTime       time.Time
@@ -463,6 +488,7 @@ func newWatchRunner(cmd *cobra.Command, projectName, taskSlug string, watchAll b
 		timeout:         time.Duration(timeoutSec) * time.Second,
 		debounceCount:   debounceCount,
 		notifyEnabled:   notifyEnabled,
+		notifySound:     "Glass",
 		untilSet:        untilSet,
 		startTime:       time.Now(),
 		sawWorking:      make(map[string]bool),
@@ -476,6 +502,8 @@ func syncEngine(ctx context.Context, engineName string) {
 	switch engineName {
 	case "rex":
 		_ = syncRexFn(ctx)
+	case "herdr":
+		_ = syncHerdrFn(ctx)
 	case "t3":
 		_ = syncT3Fn(ctx)
 	case "opencode":
@@ -767,13 +795,19 @@ func (w *watchRunner) probeTarget(eng engine.Engine, target watchTarget) (workin
 
 	// 2. Fallback: capture pane output and grep/analyze screen text
 	if !nativeHit {
-		out, capErr := eng.Capture(w.cmd.Context(), target.sessionID, target.blockID, 30)
+		out, capErr := eng.Capture(w.cmd.Context(), target.sessionID, target.blockID, 60)
 		if capErr != nil {
 			return false, "", "", "", capErr
 		}
 		filtered, isWorking, idlePrompt := paneState(out)
 		working = isWorking
 		if !working {
+			if unsubmittedSummary, isUnsubmitted := detectUnsubmittedPrompt(out); isUnsubmitted {
+				if w.untilSet["input"] || w.untilSet["any"] {
+					return false, "waiting_for_input", unsubmittedSummary, "unsubmitted:" + unsubmittedSummary, nil
+				}
+				return false, "", "", "", nil
+			}
 			matchedEvent, summary = detectEventWithIdle(filtered, idlePrompt, w.sawWorking[targetKey], w.untilSet)
 			snapshot = strings.Join(filtered, "\n")
 		}
@@ -855,7 +889,7 @@ func (w *watchRunner) pollTarget(target watchTarget) (*watchEvent, error) {
 
 func (w *watchRunner) emitEvent(ev watchEvent) error {
 	if !ev.alreadyReported && w.notifyEnabled {
-		notifyFn("Buddy Watchdog", fmt.Sprintf("%s/%s (%s)", ev.project, ev.task, ev.event), ev.summary, "Glass", true)
+		notifyFn("Buddy Watchdog", fmt.Sprintf("%s/%s (%s)", ev.project, ev.task, ev.event), ev.summary, w.notifySound, true)
 	}
 	resp := map[string]any{
 		"event":           ev.event,
@@ -915,7 +949,16 @@ Filters TUI chrome and verifies event stability across debounced polls before re
 			if !watchAll && projectName == "" {
 				return fmt.Errorf("provide --project (optionally with --task), or use --all to monitor all active tasks")
 			}
-			runner := newWatchRunner(cmd, projectName, taskSlug, watchAll, intervalSec, timeoutSec, debounceCount, untilEvents, notifyEnabled)
+			cfg, err := config.LoadConfig()
+			if err != nil {
+				cfg = config.DefaultConfig()
+			}
+			effectiveNotify := cfg.DesktopNotificationsEnabled()
+			if cmd.Flags().Changed("notify") {
+				effectiveNotify = notifyEnabled
+			}
+			runner := newWatchRunner(cmd, projectName, taskSlug, watchAll, intervalSec, timeoutSec, debounceCount, untilEvents, effectiveNotify)
+			runner.notifySound = cfg.NotificationSound()
 			runner.engineName = resolveActiveEngine(engineName)
 			return runner.run()
 		},
@@ -923,13 +966,13 @@ Filters TUI chrome and verifies event stability across debounced polls before re
 
 	cmd.Flags().StringVarP(&projectName, "project", "p", "", "Project name")
 	cmd.Flags().StringVarP(&taskSlug, "task", "t", "", "Task slug")
-	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, t3, opencode, wezterm)")
+	cmd.Flags().StringVar(&engineName, "engine", "", "Execution engine (rex, herdr, t3, opencode)")
 	cmd.Flags().BoolVar(&watchAll, "all", false, "Monitor all active tasks across projects")
 	cmd.Flags().IntVar(&intervalSec, "interval", 5, "Polling interval in seconds")
 	cmd.Flags().IntVar(&timeoutSec, "timeout", 600, "Timeout in seconds")
 	cmd.Flags().IntVar(&debounceCount, "debounce", 2, "Number of consecutive stable polls required to confirm an event")
 	cmd.Flags().StringVar(&untilEvents, "until", "input,demo,done,error,missing", "Comma-separated events to wait for")
-	cmd.Flags().BoolVar(&notifyEnabled, "notify", true, "Send desktop notification on trigger")
+	cmd.Flags().BoolVar(&notifyEnabled, "notify", false, "Send desktop notification on trigger (defaults to config notifications.desktop_enabled)")
 
 	return cmd
 }

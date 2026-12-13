@@ -12,12 +12,16 @@ import (
 
 type AgentConfig struct {
 	Command       []string `json:"command"`
+	ModelArgs     []string `json:"model_args,omitempty"`    // e.g. ["--model", "{{model}}"]
+	ModelCommand  []string `json:"model_command,omitempty"` // optional full command override when --model is set
+	ModelsCmd     []string `json:"models_cmd,omitempty"`    // e.g. ["agy", "models"], ["pi", "--list-models"]
+	Models        []string `json:"models,omitempty"`        // optional static model list fallback
 	SubmitDelayMS int      `json:"submit_delay_ms"`
 	SubmitKey     string   `json:"submit_key"`
 }
 
 // EngineConfig holds engine-specific settings.
-// Terminal engines (rex, wezterm) use SessionName, CaptureLines, OrchestratorAgent, and WorkerAgent.
+// Terminal engines (rex, herdr, wezterm) use SessionName, CaptureLines, OrchestratorAgent, and WorkerAgent.
 // API/thread engines (t3, opencode) use Provider, Model, and server/desktop fields.
 type EngineConfig struct {
 	SessionName       string `json:"session_name,omitempty"`
@@ -25,8 +29,9 @@ type EngineConfig struct {
 	OrchestratorAgent string `json:"orchestrator_agent,omitempty"`
 	WorkerAgent       string `json:"worker_agent,omitempty"`
 
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
+	Provider string   `json:"provider,omitempty"`
+	Model    string   `json:"model,omitempty"`
+	Models   []string `json:"models,omitempty"` // optional static model list (useful for t3)
 
 	ServerURL        string `json:"server_url,omitempty"`
 	AutoStartService *bool  `json:"auto_start_service,omitempty"`
@@ -34,11 +39,33 @@ type EngineConfig struct {
 	FocusDesktop     *bool  `json:"focus_desktop,omitempty"`
 }
 
+// WorktreeConfig holds settings for Buddy's git worktree routing, layout, setup, and port allocation.
+type WorktreeConfig struct {
+	Mode         string   `json:"mode,omitempty"`          // "auto" (default), "always", "never"
+	Root         string   `json:"root,omitempty"`          // "" defaults to ~/.buddy/worktree (<project>/<worktree>)
+	BranchPrefix string   `json:"branch_prefix,omitempty"` // default "buddy/"
+	DefaultBase  string   `json:"default_base,omitempty"`  // optional override base ref
+	PortBase     int      `json:"port_base,omitempty"`     // default 3000
+	PortStep     int      `json:"port_step,omitempty"`     // default 10
+	CopyEnv      []string `json:"copy_env,omitempty"`      // default [".env", ".env.local"]
+	IgnoreEnv    []string `json:"ignore_env,omitempty"`    // default [".env.production", ".env.prod"]
+	DirtyIgnore  []string `json:"dirty_ignore,omitempty"`  // optional glob patterns ignored by auto main-repo dirty check (e.g. ["plans/**", "*.org"])
+	APFSClone    *bool    `json:"apfs_clone,omitempty"`    // default true
+	AutoSetup    *bool    `json:"auto_setup,omitempty"`    // default true
+}
+
+// UpdateConfig holds settings for Buddy startup release checks.
+type UpdateConfig struct {
+	Check *bool `json:"check,omitempty"` // default true
+}
+
 type Config struct {
 	Version              int                     `json:"version"`
 	DefaultEngine        string                  `json:"default_engine,omitempty"`
 	ProjectsRoots        []string                `json:"projects_roots"`
 	UseWorktreeByDefault bool                    `json:"use_worktree_by_default"`
+	Worktree             WorktreeConfig          `json:"worktree,omitempty"`
+	Update               UpdateConfig            `json:"update,omitempty"`
 	Notifications        map[string]any          `json:"notifications"`
 	Engines              map[string]EngineConfig `json:"engines"`
 	Agents               map[string]AgentConfig  `json:"agents"`
@@ -57,8 +84,23 @@ func DefaultConfig() *Config {
 		DefaultEngine:        "rex",
 		ProjectsRoots:        []string{defaultProjectRoot},
 		UseWorktreeByDefault: false,
+		Worktree: WorktreeConfig{
+			Mode:         "auto",
+			Root:         "",
+			BranchPrefix: "buddy/",
+			DefaultBase:  "",
+			PortBase:     3000,
+			PortStep:     10,
+			CopyEnv:      []string{".env", ".env.local"},
+			IgnoreEnv:    []string{".env.production", ".env.prod"},
+			APFSClone:    boolPtr(true),
+			AutoSetup:    boolPtr(true),
+		},
+		Update: UpdateConfig{
+			Check: boolPtr(true),
+		},
 		Notifications: map[string]any{
-			"desktop_enabled":          true,
+			"desktop_enabled":          false,
 			"sound":                    "Glass",
 			"auto_watchdog":            true,
 			"watchdog_mode":            "all",
@@ -67,6 +109,12 @@ func DefaultConfig() *Config {
 		},
 		Engines: map[string]EngineConfig{
 			"rex": {
+				SessionName:       "Buddy",
+				CaptureLines:      120,
+				OrchestratorAgent: "agy",
+				WorkerAgent:       "agy",
+			},
+			"herdr": {
 				SessionName:       "Buddy",
 				CaptureLines:      120,
 				OrchestratorAgent: "agy",
@@ -94,16 +142,34 @@ func DefaultConfig() *Config {
 		Agents: map[string]AgentConfig{
 			"agy": {
 				Command:       []string{"agy"},
+				ModelArgs:     []string{"--model", "{{model}}"},
+				ModelsCmd:     []string{"agy", "models"},
 				SubmitDelayMS: 1500,
 				SubmitKey:     "enter",
 			},
 			"pi": {
 				Command:       []string{"pi"},
+				ModelArgs:     []string{"--model", "{{model}}"},
+				ModelsCmd:     []string{"pi", "--list-models"},
 				SubmitDelayMS: 1000,
 				SubmitKey:     "enter",
 			},
 			"opencode": {
 				Command:       []string{"opencode"},
+				ModelCommand:  []string{"opencode", "mini", "--model", "{{model}}"},
+				ModelsCmd:     []string{"opencode", "models"},
+				SubmitDelayMS: 1500,
+				SubmitKey:     "enter",
+			},
+			"claude": {
+				Command:       []string{"claude"},
+				ModelArgs:     []string{"--model", "{{model}}"},
+				SubmitDelayMS: 1500,
+				SubmitKey:     "enter",
+			},
+			"codex": {
+				Command:       []string{"codex"},
+				ModelArgs:     []string{"--model", "{{model}}"},
 				SubmitDelayMS: 1500,
 				SubmitKey:     "enter",
 			},
@@ -134,6 +200,24 @@ func LoadConfig() (*Config, error) {
 		cfg.Agents = make(map[string]AgentConfig)
 	}
 
+	// Backfill built-in model metadata for existing config.json files that predate these fields.
+	defaults := DefaultConfig()
+	for name, defAgent := range defaults.Agents {
+		if existing, ok := cfg.Agents[name]; ok {
+			if len(existing.ModelArgs) == 0 && len(existing.ModelCommand) == 0 {
+				if len(defAgent.ModelCommand) > 0 && len(existing.Command) == 1 && existing.Command[0] == defAgent.Command[0] {
+					existing.ModelCommand = append([]string(nil), defAgent.ModelCommand...)
+				} else if len(defAgent.ModelArgs) > 0 {
+					existing.ModelArgs = append([]string(nil), defAgent.ModelArgs...)
+				}
+			}
+			if len(existing.ModelsCmd) == 0 && len(defAgent.ModelsCmd) > 0 {
+				existing.ModelsCmd = append([]string(nil), defAgent.ModelsCmd...)
+			}
+			cfg.Agents[name] = existing
+		}
+	}
+
 	return cfg, nil
 }
 
@@ -158,12 +242,89 @@ func SaveConfig(cfg *Config) error {
 	return os.Rename(tmpPath, GetConfigPath())
 }
 
+// GetWorktreeConfig returns resolved worktree settings with safe defaults.
+func (c *Config) GetWorktreeConfig() WorktreeConfig {
+	def := DefaultConfig().Worktree
+	if c == nil {
+		return def
+	}
+	wt := c.Worktree
+	wt.Mode = strings.ToLower(strings.TrimSpace(wt.Mode))
+	if wt.Mode == "" {
+		if c.UseWorktreeByDefault {
+			wt.Mode = "always"
+		} else {
+			wt.Mode = def.Mode
+		}
+	} else if wt.Mode == "auto" && c.UseWorktreeByDefault {
+		// Honor legacy use_worktree_by_default=true when mode wasn't explicitly set to "never".
+		wt.Mode = "always"
+	}
+	if strings.TrimSpace(wt.BranchPrefix) == "" {
+		wt.BranchPrefix = def.BranchPrefix
+	}
+	if wt.PortBase <= 0 {
+		wt.PortBase = def.PortBase
+	}
+	if wt.PortStep <= 0 {
+		wt.PortStep = def.PortStep
+	}
+	if len(wt.CopyEnv) == 0 {
+		wt.CopyEnv = cloneStrings(def.CopyEnv)
+	}
+	if len(wt.IgnoreEnv) == 0 {
+		wt.IgnoreEnv = cloneStrings(def.IgnoreEnv)
+	}
+	if len(wt.DirtyIgnore) > 0 {
+		wt.DirtyIgnore = cloneStrings(wt.DirtyIgnore)
+	}
+	if wt.APFSClone == nil {
+		wt.APFSClone = boolPtr(true)
+	}
+	if wt.AutoSetup == nil {
+		wt.AutoSetup = boolPtr(true)
+	}
+	return wt
+}
+
 // GetEngineConfig returns the configuration block for the given engine name.
 func (c *Config) GetEngineConfig(engineName string) EngineConfig {
 	if c == nil || c.Engines == nil {
 		return EngineConfig{}
 	}
 	return c.Engines[engineName]
+}
+
+// UpdateCheckEnabled reports whether startup release checks are enabled in config.
+// Defaults to true unless explicitly set to false under update.check.
+func (c *Config) UpdateCheckEnabled() bool {
+	if c == nil || c.Update.Check == nil {
+		return true
+	}
+	return *c.Update.Check
+}
+
+// DesktopNotificationsEnabled reports whether macOS desktop notifications are enabled in config.
+// Defaults to false unless explicitly set to true under notifications.desktop_enabled.
+func (c *Config) DesktopNotificationsEnabled() bool {
+	if c == nil || c.Notifications == nil {
+		return false
+	}
+	v, ok := c.Notifications["desktop_enabled"].(bool)
+	return ok && v
+}
+
+// NotificationSound returns the configured notification sound name.
+// Returns "" when explicitly silenced in config, and defaults to "Glass" when unset.
+func (c *Config) NotificationSound() string {
+	if c == nil || c.Notifications == nil {
+		return "Glass"
+	}
+	v, ok := c.Notifications["sound"].(string)
+	if !ok {
+		return "Glass"
+	}
+	return v
 }
 
 func boolPtr(v bool) *bool {
@@ -181,6 +342,9 @@ func (c *Config) GetEffectiveWorkerAgent(engineName string) string {
 	if IsNonTerminalEngine(engineName) {
 		return ""
 	}
+	if c == nil {
+		return "agy"
+	}
 	if ec, ok := c.Engines[engineName]; ok && ec.WorkerAgent != "" {
 		return ec.WorkerAgent
 	}
@@ -197,6 +361,9 @@ func (c *Config) GetEffectiveWorkerAgent(engineName string) string {
 func (c *Config) GetEffectiveOrchestratorAgent(engineName string) string {
 	if IsNonTerminalEngine(engineName) {
 		return ""
+	}
+	if c == nil {
+		return "agy"
 	}
 	if ec, ok := c.Engines[engineName]; ok && ec.OrchestratorAgent != "" {
 		return ec.OrchestratorAgent
@@ -249,26 +416,30 @@ func (c *Config) GetT3ProviderModel() (string, string) {
 
 // GetSessionName returns the Buddy session name for a terminal engine.
 func (c *Config) GetSessionName(engineName string) string {
-	if ec, ok := c.Engines[engineName]; ok && ec.SessionName != "" {
-		return ec.SessionName
+	if c != nil {
+		if ec, ok := c.Engines[engineName]; ok && ec.SessionName != "" {
+			return ec.SessionName
+		}
 	}
 	return "Buddy"
 }
 
 // GetCaptureLines returns the capture line count for a terminal engine.
 func (c *Config) GetCaptureLines(engineName string) int {
-	if ec, ok := c.Engines[engineName]; ok && ec.CaptureLines > 0 {
-		return ec.CaptureLines
+	if c != nil {
+		if ec, ok := c.Engines[engineName]; ok && ec.CaptureLines > 0 {
+			return ec.CaptureLines
+		}
 	}
 	return 120
 }
 
-// SetTerminalAgents updates orchestrator_agent and/or worker_agent across terminal engines (rex, wezterm).
+// SetTerminalAgents updates orchestrator_agent and/or worker_agent across terminal engines (rex, herdr, wezterm).
 func (c *Config) SetTerminalAgents(orchestratorAgent, workerAgent string) {
 	if c.Engines == nil {
 		c.Engines = make(map[string]EngineConfig)
 	}
-	for _, name := range []string{"rex", "wezterm"} {
+	for _, name := range []string{"rex", "herdr", "wezterm"} {
 		ec := c.Engines[name]
 		if ec.SessionName == "" {
 			ec.SessionName = "Buddy"
@@ -294,20 +465,117 @@ func (c *Config) GetAgentCommand(agentName string) ([]string, int, string) {
 		agentName = "agy"
 	}
 
-	if a, ok := c.Agents[agentName]; ok && len(a.Command) > 0 {
-		delay := a.SubmitDelayMS
-		if delay <= 0 {
-			delay = 1500
+	if c != nil {
+		if a, ok := c.Agents[agentName]; ok && len(a.Command) > 0 {
+			delay := a.SubmitDelayMS
+			if delay <= 0 {
+				delay = 1500
+			}
+			key := a.SubmitKey
+			if key == "" {
+				key = "enter"
+			}
+			return cloneStrings(a.Command), delay, key
 		}
-		key := a.SubmitKey
-		if key == "" {
-			key = "enter"
-		}
-		return a.Command, delay, key
 	}
 
 	// Fallback to calling agentName directly as command
 	return []string{agentName}, 1500, "enter"
+}
+
+// BuildAgentCommand constructs the argv slice for a terminal worker agent, optionally
+// injecting a custom model override while preserving defaults when model is empty.
+func (c *Config) BuildAgentCommand(agentName, model string) ([]string, int, string, error) {
+	if agentName == "" {
+		agentName = c.GetEffectiveWorkerAgent(c.DefaultEngine)
+	}
+	if agentName == "" {
+		agentName = "agy"
+	}
+
+	baseCmd, delay, key := c.GetAgentCommand(agentName)
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return baseCmd, delay, key, nil
+	}
+
+	var agentCfg AgentConfig
+	var hasCfg bool
+	if c != nil && c.Agents != nil {
+		agentCfg, hasCfg = c.Agents[agentName]
+	}
+
+	// 1. Explicit full-command override (e.g. opencode -> ["opencode", "mini", "--model", "{{model}}"]).
+	if hasCfg && len(agentCfg.ModelCommand) > 0 {
+		return substituteModelPlaceholder(agentCfg.ModelCommand, model), delay, key, nil
+	}
+
+	// 2. If base command already pins a model (e.g. variant ["agy", "--model", "flash"]),
+	// replace its value in-place rather than emitting duplicate flags.
+	if replaced, ok := replaceExistingModelFlag(baseCmd, model); ok {
+		return replaced, delay, key, nil
+	}
+
+	// 3. Inject ModelArgs (defaulting to ["--model", "{{model}}"]).
+	modelArgs := agentCfg.ModelArgs
+	if len(modelArgs) == 0 {
+		modelArgs = []string{"--model", "{{model}}"}
+	}
+	injected := substituteModelPlaceholder(modelArgs, model)
+	out := make([]string, 0, len(baseCmd)+len(injected))
+	out = append(out, baseCmd...)
+	out = append(out, injected...)
+	return out, delay, key, nil
+}
+
+func cloneStrings(src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]string, len(src))
+	copy(dst, src)
+	return dst
+}
+
+func substituteModelPlaceholder(tokens []string, model string) []string {
+	out := make([]string, len(tokens))
+	replaced := false
+	for i, tok := range tokens {
+		if strings.Contains(tok, "{{model}}") {
+			out[i] = strings.ReplaceAll(tok, "{{model}}", model)
+			replaced = true
+		} else {
+			out[i] = tok
+		}
+	}
+	if !replaced {
+		out = append(out, model)
+	}
+	return out
+}
+
+func replaceExistingModelFlag(cmd []string, model string) ([]string, bool) {
+	out := cloneStrings(cmd)
+	for i := 1; i < len(out); i++ {
+		tok := out[i]
+		if tok == "--model" || tok == "-m" {
+			if i+1 < len(out) {
+				out[i+1] = model
+				return out, true
+			}
+			out = append(out, model)
+			return out, true
+		}
+		if strings.HasPrefix(tok, "--model=") {
+			out[i] = "--model=" + model
+			return out, true
+		}
+		if strings.HasPrefix(tok, "-m=") {
+			out[i] = "-m=" + model
+			return out, true
+		}
+	}
+	return nil, false
 }
 
 // GetPath retrieves a value by dot-separated path from the config.

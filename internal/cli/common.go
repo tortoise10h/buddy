@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tortoise10h/buddy/internal/backend"
+	"github.com/tortoise10h/buddy/internal/backend/herdr"
 	"github.com/tortoise10h/buddy/internal/backend/opencode"
 	"github.com/tortoise10h/buddy/internal/backend/rex"
 	"github.com/tortoise10h/buddy/internal/config"
@@ -28,6 +30,11 @@ func getRegistry() *engine.Registry {
 		// Register Rex terminal engine
 		rexBackend := rex.NewRexBackend()
 		defaultRegistry.Register("rex", engine.NewTerminalEngine(rexBackend))
+
+		// Register Herdr terminal engine
+		if herdrBackend := defaultHerdrBackend(); herdrBackend != nil {
+			defaultRegistry.Register("herdr", engine.NewTerminalEngine(herdrBackend))
+		}
 
 		// Register T3 engine
 		defaultRegistry.Register("t3", engine.NewT3Engine())
@@ -55,66 +62,75 @@ func getEngine(name string) (engine.Engine, error) {
 	return getRegistry().Get(name)
 }
 
+// defaultRexBackend returns the injectable Rex backend used by status --sync, adopt, and ensure-session.
+var defaultRexBackend = func() backend.TerminalBackend {
+	return rex.NewRexBackend()
+}
+
+// defaultHerdrBackend returns the injectable Herdr backend used by status --sync, adopt, and ensure-session.
+var defaultHerdrBackend = func() backend.TerminalBackend {
+	return herdr.NewHerdrBackend()
+}
+
+// terminalBackendForEngine returns the TerminalBackend for a terminal engine ("rex", "herdr"),
+// or nil for non-terminal / unknown engines.
+func terminalBackendForEngine(engineName string) backend.TerminalBackend {
+	switch state.NormalizeEngine(engineName) {
+	case "rex":
+		return defaultRexBackend()
+	case "herdr":
+		return defaultHerdrBackend()
+	default:
+		return nil
+	}
+}
+
+func engineDisplayName(engineName string) string {
+	switch strings.ToLower(strings.TrimSpace(engineName)) {
+	case "", "rex":
+		return "Rex"
+	case "herdr":
+		return "Herdr"
+	case "t3":
+		return "T3"
+	case "opencode":
+		return "OpenCode"
+	default:
+		s := strings.TrimSpace(engineName)
+		return strings.ToUpper(s[:1]) + s[1:]
+	}
+}
+
+type workerResolution struct {
+	AgentLabel string   // Persisted in TaskState.Agent (e.g. "agy", "t3", "opencode")
+	Model      string   // Persisted in TaskState.Model (empty if default)
+	AgentCmd   []string // Passed to TerminalEngine (or legacy fallback)
+}
+
 // resolveWorkerForEngine resolves the worker label and command arguments for the target engine.
-// For "t3", it resolves <provider>/<model> from --agent, BUDDY_T3_MODEL, or cfg.Engines["t3"].
-// For terminal engines, it resolves the CLI harness from --agent, BUDDY_WORKER_AGENT, or cfg.Engines[engine].
 func resolveWorkerForEngine(engineName, flagAgent string, cfg *config.Config) (string, []string, error) {
+	res, err := resolveWorkerWithModel(engineName, flagAgent, "", cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	return res.AgentLabel, res.AgentCmd, nil
+}
+
+// resolveWorkerWithModel resolves the worker label, model identifier, and command arguments
+// for the target engine while preserving defaults when model is omitted.
+func resolveWorkerWithModel(engineName, flagAgent, flagModel string, cfg *config.Config) (workerResolution, error) {
+	flagAgent = strings.TrimSpace(flagAgent)
+	flagModel = strings.TrimSpace(flagModel)
+
 	if engineName == "t3" {
-		if flagAgent != "" {
-			p, m, ok := strings.Cut(strings.TrimSpace(flagAgent), "/")
-			if !ok || p == "" || m == "" {
-				return "", nil, fmt.Errorf("t3 engine requires <provider>/<model> for --agent (got %q), e.g. antigravity/gemini-3.8-flash-medium", flagAgent)
-			}
-			spec := p + "/" + m
-			return spec, []string{spec}, nil
-		}
-		if env := strings.TrimSpace(os.Getenv("BUDDY_T3_MODEL")); env != "" {
-			p, m, ok := strings.Cut(env, "/")
-			if !ok || p == "" || m == "" {
-				return "", nil, fmt.Errorf("invalid BUDDY_T3_MODEL %q: expected <provider>/<model>", env)
-			}
-			spec := p + "/" + m
-			return spec, []string{spec}, nil
-		}
-		if cfg != nil {
-			p, m := cfg.GetT3ProviderModel()
-			if p != "" && m != "" {
-				spec := p + "/" + m
-				return spec, []string{spec}, nil
-			}
-		}
-		return "", nil, fmt.Errorf("t3 dispatch: missing provider/model. Set engines.t3.provider and engines.t3.model in ~/.buddy/config.json (via 'buddy-ctl config set'), pass --agent <provider>/<model>, or set BUDDY_T3_MODEL=<provider>/<model>")
+		return resolveT3Worker(flagAgent, flagModel, cfg)
 	}
 
 	if engineName == "opencode" {
-		if spec := strings.TrimSpace(flagAgent); spec != "" {
-			return spec, []string{spec}, nil
-		}
-		if env := strings.TrimSpace(os.Getenv("BUDDY_OPENCODE_MODEL")); env != "" {
-			return env, []string{env}, nil
-		}
-		if cfg != nil {
-			_, _, defAgent, defModel, _ := cfg.GetOpenCodeConfig()
-			var cmds []string
-			if defAgent != "" {
-				cmds = append(cmds, defAgent)
-			}
-			if defModel != "" {
-				cmds = append(cmds, defModel)
-			}
-			label := defModel
-			if label == "" {
-				label = defAgent
-			}
-			if label == "" {
-				label = "opencode"
-			}
-			return label, cmds, nil
-		}
-		return "opencode", nil, nil
+		return resolveOpenCodeWorker(flagAgent, flagModel, cfg)
 	}
 
-	agentName := strings.TrimSpace(flagAgent)
+	agentName := flagAgent
 	if agentName == "" {
 		agentName = strings.TrimSpace(os.Getenv("BUDDY_WORKER_AGENT"))
 	}
@@ -124,11 +140,208 @@ func resolveWorkerForEngine(engineName, flagAgent string, cfg *config.Config) (s
 	if agentName == "" {
 		agentName = "agy"
 	}
-	if cfg != nil {
-		agentCmd, _, _ := cfg.GetAgentCommand(agentName)
-		return agentName, agentCmd, nil
+
+	model := flagModel
+	if model == "" {
+		model = strings.TrimSpace(os.Getenv("BUDDY_MODEL"))
 	}
-	return agentName, []string{agentName}, nil
+
+	effectiveCfg := cfg
+	if effectiveCfg == nil {
+		effectiveCfg = config.DefaultConfig()
+	}
+	agentCmd, _, _, err := effectiveCfg.BuildAgentCommand(agentName, model)
+	if err != nil {
+		return workerResolution{}, err
+	}
+	return workerResolution{
+		AgentLabel: agentName,
+		Model:      model,
+		AgentCmd:   agentCmd,
+	}, nil
+}
+
+func resolveT3Worker(flagAgent, flagModel string, cfg *config.Config) (workerResolution, error) {
+	var cfgProvider, cfgModel string
+	if cfg != nil {
+		cfgProvider, cfgModel = cfg.GetT3ProviderModel()
+	}
+
+	resolveSpec := func(raw, source string) (string, error) {
+		raw = strings.TrimSpace(raw)
+		if strings.Contains(raw, "/") {
+			p, m, ok := strings.Cut(raw, "/")
+			p, m = strings.TrimSpace(p), strings.TrimSpace(m)
+			if !ok || p == "" || m == "" {
+				return "", fmt.Errorf("t3 engine requires <provider>/<model> for %s (got %q), e.g. antigravity/gemini-3.8-flash-medium", source, raw)
+			}
+			return p + "/" + m, nil
+		}
+		if cfgProvider != "" {
+			return cfgProvider + "/" + raw, nil
+		}
+		return "", fmt.Errorf("t3 engine requires <provider>/<model> for %s (got %q) or engines.t3.provider in ~/.buddy/config.json", source, raw)
+	}
+
+	if flagModel != "" {
+		spec, err := resolveSpec(flagModel, "--model")
+		if err != nil {
+			return workerResolution{}, err
+		}
+		if flagAgent != "" && strings.Contains(flagAgent, "/") {
+			agentSpec, err := resolveSpec(flagAgent, "--agent")
+			if err != nil {
+				return workerResolution{}, err
+			}
+			if agentSpec != spec {
+				return workerResolution{}, fmt.Errorf("t3 dispatch: conflicting --agent %q and --model %q; specify only --model", flagAgent, flagModel)
+			}
+		}
+		return workerResolution{
+			AgentLabel: "t3",
+			Model:      spec,
+			AgentCmd:   []string{spec},
+		}, nil
+	}
+
+	if flagAgent != "" {
+		p, m, ok := strings.Cut(flagAgent, "/")
+		p, m = strings.TrimSpace(p), strings.TrimSpace(m)
+		if !ok || p == "" || m == "" {
+			return workerResolution{}, fmt.Errorf("t3 engine requires <provider>/<model> for --agent (got %q), e.g. antigravity/gemini-3.8-flash-medium", flagAgent)
+		}
+		spec := p + "/" + m
+		return workerResolution{
+			AgentLabel: spec,
+			Model:      spec,
+			AgentCmd:   []string{spec},
+		}, nil
+	}
+
+	if env := strings.TrimSpace(os.Getenv("BUDDY_T3_MODEL")); env != "" {
+		p, m, ok := strings.Cut(env, "/")
+		p, m = strings.TrimSpace(p), strings.TrimSpace(m)
+		if !ok || p == "" || m == "" {
+			return workerResolution{}, fmt.Errorf("invalid BUDDY_T3_MODEL %q: expected <provider>/<model>", env)
+		}
+		spec := p + "/" + m
+		return workerResolution{
+			AgentLabel: "t3",
+			Model:      spec,
+			AgentCmd:   []string{spec},
+		}, nil
+	}
+
+	if env := strings.TrimSpace(os.Getenv("BUDDY_MODEL")); env != "" {
+		spec, err := resolveSpec(env, "BUDDY_MODEL")
+		if err != nil {
+			return workerResolution{}, err
+		}
+		return workerResolution{
+			AgentLabel: "t3",
+			Model:      spec,
+			AgentCmd:   []string{spec},
+		}, nil
+	}
+
+	if cfgProvider != "" && cfgModel != "" {
+		spec := cfgProvider + "/" + cfgModel
+		return workerResolution{
+			AgentLabel: "t3",
+			Model:      spec,
+			AgentCmd:   []string{spec},
+		}, nil
+	}
+
+	return workerResolution{}, fmt.Errorf("t3 dispatch: missing provider/model. Set engines.t3.provider and engines.t3.model in ~/.buddy/config.json (via 'buddy-ctl config set'), pass --model <provider>/<model> (or --agent <provider>/<model>), or set BUDDY_T3_MODEL=<provider>/<model>")
+}
+
+func resolveOpenCodeWorker(flagAgent, flagModel string, cfg *config.Config) (workerResolution, error) {
+	var cfgProvider, defAgent, defModel string
+	if cfg != nil {
+		cfgProvider = strings.TrimSpace(cfg.GetEngineConfig("opencode").Provider)
+		_, _, defAgent, defModel, _ = cfg.GetOpenCodeConfig()
+	}
+
+	resolveModelSpec := func(raw, source string) (string, error) {
+		raw = strings.TrimSpace(raw)
+		if strings.Contains(raw, "/") {
+			p, rest, ok := strings.Cut(raw, "/")
+			p, rest = strings.TrimSpace(p), strings.TrimSpace(rest)
+			modelID := rest
+			if m, _, hasVariant := strings.Cut(rest, "#"); hasVariant {
+				modelID = strings.TrimSpace(m)
+			}
+			if !ok || p == "" || modelID == "" {
+				return "", fmt.Errorf("opencode engine requires <provider>/<model>[#<variant>] for %s (got %q)", source, raw)
+			}
+			return p + "/" + rest, nil
+		}
+		if cfgProvider != "" {
+			return cfgProvider + "/" + raw, nil
+		}
+		return "", fmt.Errorf("opencode engine requires <provider>/<model>[#<variant>] for %s (got %q) or engines.opencode.provider in ~/.buddy/config.json", source, raw)
+	}
+
+	var resolvedModel string
+	var err error
+	if flagModel != "" {
+		resolvedModel, err = resolveModelSpec(flagModel, "--model")
+		if err != nil {
+			return workerResolution{}, err
+		}
+		if flagAgent != "" && strings.Contains(flagAgent, "/") {
+			agentModel, err := resolveModelSpec(flagAgent, "--agent")
+			if err != nil {
+				return workerResolution{}, err
+			}
+			if agentModel != resolvedModel {
+				return workerResolution{}, fmt.Errorf("opencode dispatch: conflicting --agent %q and --model %q; specify only --model", flagAgent, flagModel)
+			}
+		}
+	} else if flagAgent != "" && strings.Contains(flagAgent, "/") {
+		resolvedModel, err = resolveModelSpec(flagAgent, "--agent")
+		if err != nil {
+			return workerResolution{}, err
+		}
+	} else if env := strings.TrimSpace(os.Getenv("BUDDY_OPENCODE_MODEL")); env != "" {
+		resolvedModel, err = resolveModelSpec(env, "BUDDY_OPENCODE_MODEL")
+		if err != nil {
+			return workerResolution{}, err
+		}
+	} else if env := strings.TrimSpace(os.Getenv("BUDDY_MODEL")); env != "" {
+		resolvedModel, err = resolveModelSpec(env, "BUDDY_MODEL")
+		if err != nil {
+			return workerResolution{}, err
+		}
+	} else if defModel != "" {
+		resolvedModel = defModel
+	}
+
+	// Preserve engines.opencode.default_agent behavior unchanged.
+	var cmds []string
+	if defAgent != "" {
+		cmds = append(cmds, defAgent)
+	}
+	if flagAgent != "" && !strings.Contains(flagAgent, "/") {
+		cmds = append(cmds, flagAgent)
+	}
+	if resolvedModel != "" {
+		cmds = append(cmds, resolvedModel)
+	}
+
+	label := "opencode"
+	if flagAgent != "" && !strings.Contains(flagAgent, "/") {
+		label = flagAgent
+	} else if defAgent != "" {
+		label = defAgent
+	}
+
+	return workerResolution{
+		AgentLabel: label,
+		Model:      resolvedModel,
+		AgentCmd:   cmds,
+	}, nil
 }
 
 func resolveActiveEngine(flagEngine string) string {
@@ -202,6 +415,7 @@ type candidateCollision struct {
 	WindowID   string `json:"window_id,omitempty"`
 	Status     string `json:"status"`
 	Origin     string `json:"origin,omitempty"`
+	Location   string `json:"location,omitempty"` // "main" or "wt:<branch>"
 	Summary    string `json:"summary"`
 	ExactMatch bool   `json:"exact_match,omitempty"`
 }
@@ -349,6 +563,37 @@ func extractDomainTokens(slug, text, projectName string) map[string]bool {
 	return tokens
 }
 
+// extractPromptLead returns the concise leading objective text (first ~140 chars
+// of the leading non-empty line(s)) so long multi-section Scout briefs don't trigger
+// false-positive domain collisions on repo-wide vocabulary.
+func extractPromptLead(prompt string, maxChars int) string {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" || maxChars <= 0 {
+		return ""
+	}
+	var parts []string
+	total := 0
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(strings.TrimLeft(rawLine, "#*-•> \t"))
+		if line == "" {
+			if total > 0 {
+				break
+			}
+			continue
+		}
+		parts = append(parts, line)
+		total += len(line) + 1
+		if total >= maxChars {
+			break
+		}
+	}
+	lead := strings.Join(parts, " ")
+	if len(lead) > maxChars {
+		lead = lead[:maxChars]
+	}
+	return lead
+}
+
 // findCandidateCollisions checks open tracked tasks and untracked windows in projName
 // for an exact slug/label collision or meaningful domain-token overlap.
 func findCandidateCollisions(st *state.State, projName, newSlug, newPrompt string) []candidateCollision {
@@ -362,7 +607,7 @@ func findCandidateCollisions(st *state.State, projName, newSlug, newPrompt strin
 
 	newSlugLower := strings.ToLower(strings.TrimSpace(newSlug))
 	newSlugTokens := extractDomainTokens(newSlug, "", projName)
-	newAllTokens := extractDomainTokens(newSlug, newPrompt, projName)
+	newLeadTokens := extractDomainTokens(newSlug, extractPromptLead(newPrompt, 140), projName)
 
 	slugs := make([]string, 0, len(p.Tasks))
 	for s := range p.Tasks {
@@ -388,15 +633,28 @@ func findCandidateCollisions(st *state.State, projName, newSlug, newPrompt strin
 					sharedSlug++
 				}
 			}
-			sharedAll := 0
-			for tok := range newAllTokens {
-				if candAllTokens[tok] {
-					sharedAll++
+
+			candSlugInNewLead := 0
+			for tok := range candSlugTokens {
+				if newLeadTokens[tok] {
+					candSlugInNewLead++
 				}
 			}
-			// Trigger candidate match when slugs share a non-generic domain token,
-			// or when slug+summary share >= 2 domain tokens.
-			if sharedSlug >= 1 || sharedAll >= 2 {
+
+			sharedLead := 0
+			for tok := range newLeadTokens {
+				if candAllTokens[tok] {
+					sharedLead++
+				}
+			}
+
+			// Trigger candidate match when:
+			// 1. Slugs themselves share a non-generic domain token (e.g. auth-flow vs auth-login), OR
+			// 2. The new request's leading objective matches >=2 and >=50% of the existing task's slug tokens, OR
+			// 3. The leading objective and existing task summary share >=3 domain tokens.
+			if sharedSlug >= 1 ||
+				(len(candSlugTokens) > 0 && candSlugInNewLead >= 2 && candSlugInNewLead*2 >= len(candSlugTokens)) ||
+				sharedLead >= 3 {
 				overlap = true
 			}
 		}
@@ -408,6 +666,7 @@ func findCandidateCollisions(st *state.State, projName, newSlug, newPrompt strin
 				WindowID:   t.WindowID,
 				Status:     t.Status,
 				Origin:     t.Origin,
+				Location:   formatTaskLocation(t),
 				Summary:    cleanTaskSummary(t),
 				ExactMatch: exact,
 			})
@@ -455,6 +714,9 @@ func formatCandidateCollisionError(projName, requestedSlug string, candidates []
 			tag = fmt.Sprintf("untracked/%s, window=%s", c.Status, c.WindowID)
 		} else if c.Origin == "user" {
 			tag = fmt.Sprintf("%s, user-adopted", c.Status)
+		}
+		if c.Location != "" {
+			tag = fmt.Sprintf("%s, %s", tag, c.Location)
 		}
 		fmt.Fprintf(&b, "  • %s/%s [%s]: %s\n", projName, c.Slug, tag, c.Summary)
 	}

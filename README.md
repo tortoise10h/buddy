@@ -1,290 +1,352 @@
-# Buddy
-
-Single-session Rex terminal orchestrator and agent skill for managing as many concurrent project sessions and feature tabs as you want without cognitive overload or context drift.
-
----
-
-## The Vision
-
-Instead of manually navigating dozens of terminal tabs across projects to see which agent is blocked or waiting for input, you talk to **one** terminal agent session: **Buddy**.
-
-- **Dispatch work**: *"Hey Buddy, add inline comment shortcuts to Docnotate"* -> Buddy finds or creates the `docnotate` Rex session, creates a dedicated tab for the feature, launches `agy` (or `pi`/`opencode` if requested), starts planning, and relays questions back to you.
-- **Check progress**: *"Hey, how is the Docnotate task going?"* -> Buddy checks the pane in O(1) via its local state cache (`~/.buddy/state.json`), summarizes progress or clarifying questions, and relays your answers back to the worker.
-- **Review / Demo**: *"Show me a demo"* -> Buddy splits a dev server pane beside the worker and focuses the tab in Rex.
+<div align="center">
+  <img src="assets/icon.png" alt="Buddy icon" width="120" height="120" />
+  <h1>Buddy</h1>
+  <p>
+    Single-session, multi-engine AI orchestrator and CLI for managing concurrent project sessions, feature tabs, and coding agent threads across terminal multiplexers and desktop/CLI coding engines—without cognitive overload or context drift.
+  </p>
+</div>
 
 ---
 
-## Architecture & Memory Layers
+## Why Buddy?
 
-Buddy solves the 3 core multi-project orchestration challenges:
+Working with AI coding agents across multiple repositories quickly turns into tab chaos:
 
-```
-+-------------------------------------------------------------+
-|                      User talks to Buddy                    |
-+-------------------------------------------------------------+
-                               |
-                               v
-               +-------------------------------+
-               |   Buddy Control Tower         |
-               |   Current Rex Tab / Session   |
-               |   CWD: ~/.buddy/              |
-               +-------------------------------+
-                 | Layer 1: AGENTS.md (Always-on system prompt)
-                 | Layer 2: .agents/hooks.json (PreInvocation ephemeral state)
-                 | Layer 3: state.json (O(1) cached IDs: project -> session -> task)
-                               |
-                               v
-               +-------------------------------+
-               | buddy-ctl (Go CLI tool)       |
-               +-------------------------------+
-                               |
-                               v
-                     rex CLI & Rex Server
-                    /         |         \
-                   /          |          \
-        Rex Session         Rex Session   ...
-        'docnotate'         'daily-catch'
-        - Tab 1: feat-auth   - Tab 1: fix-sync
-        - Tab 2: feat-ui
-```
+- **Constant context-switching**: You bounce between dozens of terminal tabs or desktop threads just to remember what each agent is working on.
+- **Silent blockers**: A worker sits idle waiting for a one-line answer while you are busy in another project.
+- **Scattered state**: Manually tracking which branch, tab, or session belongs to which task drains focus and breaks flow.
 
-1. **Always-On System Prompt Identity**: `~/.buddy/AGENTS.md` (symlinked from `templates/orchestrator-AGENTS.md`) is injected on every turn and survives `/compact`. Because it lives in `~/.buddy/`, worker agents in project repositories never inherit it.
-2. **Ephemeral Turn Injections (Zero History Bloat)**: `~/.buddy/.agents/hooks.json` (generated from `templates/hooks.json` with resolved binary paths) runs `buddy-ctl context-inject` on `PreInvocation`, emitting a transient `ephemeralMessage` with active project statuses that is discarded immediately after the turn.
-3. **O(1) Local State Cache**: `~/.buddy/state.json` maps projects and tasks to exact Rex session and block IDs, eliminating slow scans across Rex sessions.
+**Buddy flips the model.** Instead of babysitting every session yourself, you talk to **one** central orchestrator session: **Buddy**. Buddy dispatches tasks to isolated workers, tracks progress across every project, watches for questions or failures in the background, and brings only what needs your attention back to you. Every worker still runs as a real tab or thread—so you can **zoom into any session directly** whenever you want to inspect output, pair-program, or test a demo.
+
+### Everyday Scenarios
+
+- **Dispatch work across repos**: *"Hey Buddy, add inline comment shortcuts to `docnotate` and fix the timeout bug in `daily-catch`."* -> Buddy resolves each repo, spins up dedicated worker tabs/threads, verifies prompt pickup, and monitors them in the background.
+- **Check progress & unblock workers**: *"How's `docnotate` going?"* -> Buddy reads live status in milliseconds, surfaces any clarifying questions from the worker, and relays your answer right back.
+- **Review & demo finished work**: *"Show me a demo of `docnotate`."* -> Buddy opens a side-by-side dev server pane next to the worker (or focuses the active session) so you can inspect the result immediately.
+- **Work outside Buddy anytime**: Open a manual tab, answer a worker directly, or start a session on your own—Buddy reconciles with live panes/threads and can adopt manual sessions on demand.
 
 ---
+## Quick look (How I use)
 
-## Hybrid Execution Model
+[How I use Buddy in Rex terminal](https://drive.google.com/file/d/1rP3pNhMPHMfzvOCh1RUjGRIASAqDohHK/view?usp=sharing)
 
-```
-                  ┌─────────────────────────────────────────────────────────┐
-                  │                   User Interaction                      │
-                  └──────────────────────────┬──────────────────────────────┘
-                                             │
-                                   ┌─────────▼────────┐
-                                   │ Buddy Control    │
-                                   │ Tower (Main)     │
-                                   └────┬────────┬────┘
-           Fast Interactive Operations  │        │  Heavy / Background Workloads
-                     (<50ms O(1) Cache) │        │  (Isolated Subagents)
-                                        │        │
-      ┌─────────────────────────────────┘        └───────────────────────────────┐
-      ▼                                                                          ▼
-┌─────────────────────────────────┐                    ┌──────────────────────────────────────────────────┐
-│ Main Thread CLI:                │                    │ Subagent Tasks (Zero Main Token Bloat):          │
-│ • buddy-ctl status              │                    │ • Watchdog: buddy-ctl watch (sleeps in Python,   │
-│ • buddy-ctl send                │                    │   wakes Buddy via send_message)                  │
-│ • buddy-ctl focus / demo        │                    │ • Diagnostician: buddy-ctl diagnose              │
-│ • buddy-ctl capture             │                    │ • Batch Dispatch: buddy-ctl batch                │
-└──────────────┬──────────────────┘                    └────────────────────────┬─────────────────────────┘
-               │                                                                │
-               └───────────────────────────┬────────────────────────────────────┘
-                                           ▼
-                         ┌───────────────────────────────────┐
-                         │      Rex Terminal Worker Panes    │
-                         │ (docnotate, daily-catch, etc.)    │
-                         └───────────────────────────────────┘
-```
+[How I use Buddy in Herdr terminal](https://drive.google.com/file/d/1fx8or_NgyNHgeMO0Z038uiumlIm7V0b0/view?usp=sharing)
 
-| Workflow | Execution Mode | Tools Used | Why |
+[How I use Buddy in Opencode desktop](https://drive.google.com/file/d/1tio1zCzXfbu9Mqui4w_mXBFyb_izXNfY/view?usp=sharing)
+> [!note]
+> Skipped the waiting for models parts
+
+## Features
+
+### Supported Engines
+
+Buddy routes execution through pluggable engines, each with its own isolated state cache (`~/.buddy/state/<engine>.json`):
+
+| Engine | Type | Highlights | Docs |
 | :--- | :--- | :--- | :--- |
-| **Status, Quick Capture, Q&A Relay, Demo** | **Main Thread** | `buddy-ctl status`, `capture`, `send`, `demo` | O(1) cache lookup (<50ms). Instant interactive replies. |
-| **Investigatory Dispatch (`Buddy Scout`)** | **Subagent** | `invoke_subagent` / `delegate_task` (`Role: 'Buddy Scout'`) + `buddy-ctl dispatch` | Writes brief to `~/.buddy/briefs/` and dispatches; keeps codebase reading out of the main transcript and the chat responsive. |
-| **Background Watchdog** | **Subagent** | `invoke_subagent` (`Role: 'Buddy Watchdog'`) + `buddy-ctl watch` | Waits asynchronously for questions/completion; alerts main Buddy without blocking user chat. |
-| **Deep Pane Diagnosis** | **Subagent** | `invoke_subagent` (`Role: 'Buddy Diagnostician'`) + `buddy-ctl diagnose` | Analyzes large scrollback/stack traces in isolation without cluttering main transcript. |
-| **Batch Multi-Repo Dispatch** | **Subagents / Batch CLI** | `buddy-ctl batch` or parallel `invoke_subagent` | Dispatches tasks across 3+ repos concurrently. |
+| **`rex`** | Terminal multiplexer *(default)* | Manages Rex sessions, task tabs, side-by-side dev demo panes, and live TUI probing. | — |
+| **`herdr`** | Headless terminal engine (`hc`) | Manages `herdr-core` (`hc`) terminals via `--outlive-parent`, native OSC 7501 status, live capture, and task lifecycle (`focus` / dev splits unsupported). | — |
+| **`opencode`** | Desktop / HTTP-SSE server | Connects directly to OpenCode's shared local background server (`opencode serve --service`) so dispatched sessions appear live in OpenCode Desktop. | [OpenCode Desktop Guide](docs/opencode-desktop.md) |
+| **`t3`** | CLI thread engine | Drives the local `t3` CLI to register projects, start/message threads, and monitor thread status. | — |
+
+### Standout Features
+
+| Feature | What It Does |
+| :--- | :--- |
+| **Single Control Tower (`~/.buddy/`)** | Keeps orchestrator instructions isolated from your repos—Buddy coordinates work and never edits project files directly. |
+| **Adaptive Engine Detection** | Automatically detects your active host environment (`rex`, `herdr`, `opencode`, `t3`) or falls back to your configured default engine. |
+| **O(1) Local State Cache & Audit Log** | Tracks active projects, tabs, and threads per engine for sub-50ms status checks, and archives cleaned tasks to `~/.buddy/history/tasks.jsonl`. |
+| **Zero-Bloat Context Injection** | Injects live task status transiently on each turn via a `PreInvocation` hook and discards it afterward so chat history stays lean. |
+| **Automatic Git Worktree Isolation** | Runs on the main repo when idle and clean (or with `--allow-dirty-main` / `worktree.dirty_ignore` when pending changes are unrelated to the task), and automatically isolates concurrent or conflicting tasks into `~/.buddy/worktree/<project>/<worktree>` (or engine-native worktrees in `t3`/`opencode`) with `.env` seeding, APFS clone acceleration, and port isolation. |
+| **Confidence-Gated Tab Reuse** | Automatically reuses matching tabs, asks before duplicating ambiguous work, and creates fresh tabs for distinct tasks. |
+| **Background Watchdog & Alerts** | Monitors active workers asynchronously in a subagent and alerts you when input is needed or work completes (optional macOS desktop notifications, off by default). |
+| **Live Reconciliation & Tab Adoption** | Treats live panes/threads as the source of truth and lets Buddy adopt sessions you started manually outside Buddy. |
+| **Flexible Agent & Model Routing** | Mix and match orchestrator vs. worker harnesses (`agy`, `opencode`, `pi`, `claude`, `codex`, `cursor`, `gemini`), discover models, and override `--model` per task. |
+| **Multi-Repo Batching & Live Demos** | Dispatch tasks across multiple repositories in parallel (`batch`) and launch side-by-side dev servers (`demo`) or focus any session (`focus`). |
+| **Interactive Setup & Self-Healing Doctor** | Guided TUI onboarding (`buddy-ctl setup`) and environment diagnostics with safe auto-repair (`buddy-ctl doctor --fix`). |
 
 ---
 
 ## Installation
 
-Clone and run the installer:
+Clone the repository and run the installer:
 
 ```sh
-cd /Users/sunday/Dev/Personal/Projects/buddy
-./install.sh           # Downloads pre-built binary (or compiles with Go if release unavailable)
-./install.sh --build   # Or build locally from source with Go (tracks latest code on main)
+git clone https://github.com/tortoise10h/buddy.git
+cd buddy
+./install.sh          # Downloads pre-built binary (falls back to local Go build if needed)
+./install.sh --build  # Or build locally from source with Go
 ```
 
-During installation, Buddy prompts you for:
-1. **Project root directories** where your repositories live (e.g. `~/Dev/Personal/Projects`, `~/Dev/Work/repos`, `~/Code/oss`):
-   - Hit **Enter** to accept the default (`~/Dev/Personal/Projects`).
-   - Enter multiple paths separated by commas or spaces, or add more iteratively when prompted.
-   - Non-existent directories are validated with an option to auto-create them.
-2. **Orchestrator and Worker agent harnesses**:
-   - Buddy dynamically discovers installed agent harnesses from `agents` (e.g. `agy`, `opencode`, `pi`) and prompts you to select the harness for each role. Each harness starts with that agent's own default model.
-   - Hit **Enter** to accept the default (`agy`, or previously configured values on re-install).
-   - Unknown harness names are validated with re-prompting.
+`install.sh` installs `buddy` and `buddy-ctl` into `~/.local/bin/` and launches the interactive **`buddy-ctl setup`** wizard, which:
 
-- Re-running `install.sh` on an existing installation automatically detects and preserves your configured roots and agent choices.
-- For headless CI or scripted installs, set `BUDDY_NONINTERACTIVE=1` (and optionally `BUDDY_PROJECTS_ROOTS="dir1:dir2"`, `BUDDY_ORCHESTRATOR_AGENT="opencode"`, `BUDDY_WORKER_AGENT="agy"`).
+1. Scans your machine for installed engines, agent harnesses, and project directories.
+2. Lets you pick your project roots, default engine, orchestrator/worker agents, and skill targets.
+3. Provisions `~/.buddy/` (`config.json`, `AGENTS.md`, `.agents/hooks.json`, and state directories) and checks your `$PATH`.
 
-This:
-1. Links `bin/buddy` and `buddy-ctl` -> `~/.local/bin/`
-2. Links `skills/buddy` into:
-   - `~/.agents/skills/buddy`
-   - `~/.gemini/config/skills/buddy`
-   - `~/.gemini/antigravity-cli/skills/buddy`
-   - `~/.pi/agent/skills/buddy`
-   - `~/.config/opencode/skills/buddy`
-3. Initializes `~/.buddy/` (`config.json`, `state.json`, `AGENTS.md` symlinked to `templates/orchestrator-AGENTS.md`, and generated `.agents/hooks.json` from `templates/hooks.json`) with your configured project roots and agent roles.
+### Maintenance & Headless Installs
+
+```sh
+buddy update                   # Upgrade buddy-ctl, buddy launcher, and managed assets
+buddy update --check           # Check current vs. latest GitHub release without installing
+./install.sh --build           # Rebuild locally from source and symlink repo templates/skills
+buddy-ctl setup                # Re-run the interactive setup wizard anytime
+buddy-ctl setup --only engines # Reconfigure a single section (projects, engines, agents, skills, assets)
+buddy-ctl doctor               # Check PATH, ~/.buddy/, hooks, engines, and harnesses
+buddy-ctl doctor --fix         # Automatically repair safe issues
+```
+
+Buddy checks GitHub Releases in the background when launching `buddy` (non-blocking, cached under `~/.buddy/cache/update-check.json`) and shows a short notice when a newer release is available. Disable startup checks anytime via `BUDDY_NO_UPDATE_CHECK=1` or `buddy-ctl config set update.check false`.
+
+For automated or CI installs, run with `BUDDY_NONINTERACTIVE=1 ./install.sh` (or `buddy-ctl setup --yes`).
+
+### Engine-Specific Setup Guides
+
+- **OpenCode Desktop**: See [docs/opencode-desktop.md](docs/opencode-desktop.md) for shared background service verification, auto-detection details, and optional default model configuration.
 
 ---
 
-## Agent Configuration & Roles
+## Quick Start
 
-Buddy cleanly decouples the agent running the control tower from the agents performing implementation tasks:
+### Terminal Engines (`rex`, `herdr`)
 
-1. **Orchestrator Agent** (`orchestrator_agent`, default: `"agy"`):
-   - The agent running Buddy itself (the central control session), launched by `bin/buddy`.
-   - Handles task routing, status monitoring, QA delegation, and demos.
-2. **Worker Agent** (`worker_agent`, default: `"agy"`):
-   - The default agent used when Buddy kicks off a new task or implementation tab (`buddy-ctl dispatch`, `buddy-ctl task start`).
-   - Executes code modifications, tests, and feature work in project tabs.
+Launch Buddy from any terminal tab—it automatically starts your configured orchestrator agent with working directory `~/.buddy/`:
 
-### Example: Opencode Orchestrator with Agy Workers
-A common setup is using `opencode` to coordinate the Buddy session while using `agy` for worker tasks:
-
-```json
-{
-  "orchestrator_agent": "opencode",
-  "worker_agent": "agy"
-}
-```
-
-Or configure via `buddy-ctl`:
-```sh
-buddy-ctl config set orchestrator_agent opencode
-buddy-ctl config set worker_agent agy
-```
-
-### OpenCode Desktop Engine (`--engine opencode`)
-OpenCode v2 runs a shared local background server (`opencode serve --service`) that both **OpenCode Desktop** and the **`opencode` CLI** attach to. Buddy can orchestrate OpenCode Desktop sessions directly over its local HTTP/SSE API using `--engine opencode` (distinct from running the `opencode` TUI inside Rex via `--engine rex --agent opencode`):
-
-- **Auto-discovery & bootstrap**: Reads `~/.local/state/opencode/service.json` (with `BUDDY_OPENCODE_URL` / `OPENCODE_SERVER_URL` and `engines.opencode.server_url` overrides) and can auto-start the shared background service via `opencode service start`.
-- **Shared state**: Tasks dispatched with `buddy-ctl dispatch -p <project> -m "..." --engine opencode` appear immediately in OpenCode Desktop; sessions created directly in OpenCode Desktop or `opencode` CLI (active or updated within 24h, capped at 10 per project) are surfaced by `buddy-ctl status --sync --engine opencode` and can be adopted via `buddy-ctl task adopt`.
-- **Non-destructive close**: `buddy-ctl task close --engine opencode` interrupts an actively running turn (`POST /api/session/{id}/interrupt`) and marks the task `"closed"` in `~/.buddy/state/opencode.json` while keeping the session history intact in OpenCode Desktop.
-
-### Pinning a Model (Model Variants)
-The install picker intentionally offers agent harnesses only (using each harness's own default model).
-
-To pin an agent to a specific model:
-1. Add an entry to the `agents` map in `~/.buddy/config.json` with the model arguments in its `command` array:
-   ```json
-   {
-     "agents": {
-       "agy-flash": {
-         "command": ["agy", "--model", "gemini-3.8-flash-medium"],
-         "submit_delay_ms": 1500,
-         "submit_key": "enter"
-       }
-     }
-   }
-   ```
-2. You can then select that pinned model on demand via `--agent`:
-   ```sh
-   buddy --agent agy-flash
-   buddy-ctl dispatch --project docnotate --agent agy-flash --prompt "Refactor auth"
-   ```
-   Or set it as the persistent default for either role:
-   ```sh
-   buddy-ctl config set worker_agent agy-flash
-   buddy-ctl config set orchestrator_agent agy-flash
-   ```
-
-### Command Array Resolution
-Both settings resolve their full command array from `config.agents.<name>.command`. Variant agents configured with command arguments (such as `agy-flash` -> `["agy", "--model", "gemini-3.8-flash-medium"]`) are executed as full argument arrays rather than a single string.
-
-### Resolution Precedence
-- **Orchestrator Agent**:
-  1. Explicit CLI argument (`buddy --agent <name>`, `buddy -a <name>`, or `buddy <name>`)
-  2. `BUDDY_AGENT` environment variable
-  3. `config.orchestrator_agent` (set via `install.sh`, `buddy-ctl config set`, or config file)
-  4. `config.default_agent` (legacy fallback)
-  5. Fallback default: `"agy"`
-- **Worker Agent**:
-  1. Explicit CLI argument (`buddy-ctl dispatch --agent <name>`, `buddy-ctl task start --agent <name>`)
-  2. `config.worker_agent` (set via `install.sh`, `buddy-ctl config set`, or config file)
-  3. `config.default_agent` (legacy fallback)
-  4. Fallback default: `"agy"`
-
-### Backward Compatibility
-Existing `~/.buddy/config.json` files that only define `default_agent` continue to work without modification. The legacy `default_agent` key acts as the fallback for both orchestrator and worker roles when `orchestrator_agent` or `worker_agent` is not explicitly set.
-
----
-
-## Quickstart
-
-### Launch Buddy
 ```sh
 buddy
 ```
-Starts your orchestrator agent (`agy` by default) directly in the current terminal tab with working directory `~/.buddy/`, regardless of the Rex session name.
 
-Use `buddy --help` (or `-h`) to inspect launcher options, supported agents, and agent resolution rules. To pass options directly through to the agent without interpretation, use `--` (e.g. `buddy -- --model pro`). Unrecognized options passed directly to `buddy` will report an error and the full help message to stderr and exit with code 2.
+*(Override the orchestrator harness on demand with `buddy opencode`, `buddy -a pi`, or pass flags through with `buddy -- --model pro`.)*
 
-### CLI Usage (`buddy-ctl`)
+Then talk to Buddy in natural language:
+- *"Dispatch a task on `myapp` to add dark mode toggle."*
+- *"What's the status across my active tasks?"*
+- *"Tell the `myapp` worker to use CSS variables, then show me a demo when it's ready."*
 
-Run `buddy-ctl --help` for top-level command usage or `buddy-ctl <subcommand> --help` for command-specific flags. Any unknown options or invalid subcommands print an error and the full help message to stderr and exit with code 2.
+### OpenCode Desktop (`opencode`)
+
+1. Open **OpenCode Desktop** and open **`~/.buddy`** as a project folder.
+2. Start a new session and talk to Buddy just like above.
+3. Buddy auto-detects OpenCode Desktop—dispatched worker sessions appear live in OpenCode Desktop so you can inspect or jump into them anytime.
+
+See [docs/opencode-desktop.md](docs/opencode-desktop.md) for full details.
+
+### T3 Code (`t3`)
+
+1. Configure your default T3 provider and model during `buddy-ctl setup` (or via CLI):
+   ```sh
+   buddy-ctl config set engines.t3.provider <provider>
+   buddy-ctl config set engines.t3.model <model>
+   ```
+2. Open `~/.buddy` in T3 Code (auto-detected), or dispatch directly from any terminal with `--engine t3`:
+   ```sh
+   buddy-ctl dispatch -p myapp --engine t3 -m "Investigate sync race condition"
+   ```
+
+### Checking or Switching Engines Anytime
 
 ```sh
-# View tracked projects, tasks, and untracked live tabs (auto-reconciles if Rex cache >45s old)
-buddy-ctl status
-
-# Force an immediate deep reconcile against live Rex panes and discover untracked tabs
-buddy-ctl status --sync
-
-# List available projects across all configured project roots
-buddy-ctl projects
-buddy-ctl projects --query docnotate
-
-# Manage project roots
-buddy-ctl projects roots
-buddy-ctl projects add-root ~/Dev/Work/repos
-buddy-ctl projects remove-root ~/Dev/Work/repos
-
-# Fast-path atomic dispatch (auto-slug, spawn, prompt, verify pickup in 1 shot)
-# Note: Include any planning requirements directly inside --prompt.
-buddy-ctl dispatch --project docnotate --prompt "First draft a plan, then add shortcut to resolve comments" [--task inline-comments] [--force]
-
-# Adopt an untracked tab that you opened manually in Rex so Buddy can track and message it
-buddy-ctl task adopt --project docnotate --window manual-refactor [--task manual-refactor]
-
-# Start a new task tab with worker agent (agy by default)
-buddy-ctl task start --project docnotate --task inline-comments --prompt "Add shortcut to resolve comments"
-
-# Start with a specific worker agent (pi or opencode)
-buddy-ctl task start --project daily-catch --task sync-engine --agent pi --prompt "Fix sync timeout"
-
-# Inspect worker terminal output (O(1))
-buddy-ctl capture --project docnotate --task inline-comments
-
-# Relay user input or answer questions to worker agent (transitions task back to running)
-buddy-ctl send --project docnotate --task inline-comments --text "Use Cmd+Shift+E"
-
-# Focus task in Rex and launch dev server split
-buddy-ctl demo --project docnotate --task inline-comments --cmd "npm run dev"
-
-# Situational Watchdog: Monitor a single task, all active tasks in one project, or all projects
-buddy-ctl watch --project docnotate --task inline-comments --interval 5 --timeout 600
-buddy-ctl watch --project docnotate --interval 5 --timeout 600
-buddy-ctl watch --all --interval 5 --timeout 600
-
-# Diagnostician: Extract error snippets and failure analysis from worker pane
-buddy-ctl diagnose --project docnotate --task inline-comments --lines 300
-
-# Batch dispatch tasks across multiple projects
-buddy-ctl batch --json '[{"project":"docnotate","task":"feat-a","prompt":"..."},{"project":"daily-catch","task":"feat-b","prompt":"..."}]'
-
-# Clean up task tab when finished
-buddy-ctl task close --project docnotate --task inline-comments
-buddy-ctl task clean --project docnotate --task inline-comments --reason "merged and verified"
-buddy-ctl task history --project docnotate --limit 20
+buddy-ctl engine                    # See detected host and active engine
+buddy-ctl status --engine opencode  # Target a specific engine for one command
+BUDDY_ENGINE=rex buddy-ctl status   # Override via environment variable
 ```
 
 ---
 
-## Planning & Implementation Docs
+## How Buddy Works
 
-- [Implementation Handoff & Context Notes](plans/buddy-handoff.md)
-- [Full Architecture Plan](plans/buddy-terminal-orchestrator.md)
+### High-Level Architecture
+
+```mermaid
+flowchart TD
+    User["User"] --> Tower["Buddy Control Tower (~/.buddy/)"]
+
+    subgraph Context["Control Tower Context"]
+        Identity["Orchestrator Identity (AGENTS.md)"]
+        Hook["Ephemeral Turn Hook (PreInvocation context-inject)"]
+        Cache["Per-Engine State Cache & Task History"]
+    end
+
+    Tower --- Identity
+    Tower --- Hook
+    Tower --- Cache
+
+    Tower --> CLI["buddy-ctl CLI & Engine Resolver"]
+    CLI --> Engines["Execution Engines (Terminal Multiplexers / Desktop & CLI Engines)"]
+    Engines --> W1["Worker Session: Project A (Feature Tab / Thread)"]
+    Engines --> W2["Worker Session: Project B (Bugfix Tab / Thread)"]
+    Engines --> W3["Worker Session: Project C (Manual / Adopted Session)"]
+```
+
+Buddy cleanly separates **orchestration** from **execution**:
+
+1. **Isolated Control Tower (`~/.buddy/`)**: Buddy runs in its own home directory with an always-on orchestrator prompt (`AGENTS.md`). Because it lives outside your project repositories, worker agents never inherit Buddy's orchestrator rules.
+2. **Ephemeral Turn Context**: Before every turn, a lightweight hook injects a compact snapshot of active projects and tasks, then discards it after the turn so long conversations don't accumulate stale status noise.
+3. **Engine-Agnostic Controller (`buddy-ctl`)**: Buddy delegates all operational actions to the `buddy-ctl` Go CLI. An adaptive engine resolver picks the right execution engine (flag -> env var -> host auto-detection -> config default) and reads/writes that engine's isolated O(1) state cache.
+4. **Real Worker Surfaces**: Each task runs as a genuine tab or thread inside your chosen engine, working directly in the target repository while Buddy stays lightweight and responsive.
+
+### Execution Flow
+
+To keep chat fast and prevent codebase exploration or long polling from bloating the main conversation, Buddy routes each turn across inline actions and isolated subagents:
+
+```mermaid
+flowchart TD
+    Req["User Request"] --> Think["1. Inspect Live State & Triage"]
+
+    Think --> Path{"What Does the Request Need?"}
+
+    Path -- "Quick check, relay, focus, demo, or direct dispatch" --> Inline["Inline Fast Path (<50ms Cache)"]
+    Path -- "Repo research or multi-tab disambiguation" --> Scout["Spawn Buddy Scout Subagent"]
+    Path -- "Crash or test-failure deep dive" --> Diag["Spawn Buddy Diagnostician Subagent"]
+
+    Inline --> Triage{"Match Existing Tab?"}
+    Scout --> ScoutOut{"Scout Result"}
+
+    Triage -- "Clear match" --> Send["Reuse Worker (buddy-ctl send)"]
+    Triage -- "Ambiguous match" --> Ask["Stop & Ask User"]
+    Triage -- "Distinct topic" --> Dispatch["Dispatch New Worker (buddy-ctl dispatch)"]
+
+    ScoutOut -- "Ambiguous" --> Ask
+    ScoutOut -- "Brief ready & dispatched/reused" --> Watch
+
+    Send --> Watch["Arm Background Buddy Watchdog Subagent"]
+    Dispatch --> Watch
+
+    Watch -. "Question / Done / Error" .-> Notify["Wake Buddy & Notify User"]
+```
+
+- **Thinking & Triage**: On every message, Buddy reads the injected live state (syncing with live sessions if stale) and checks whether the request matches an existing task or needs repo context first.
+- **Inline Fast Path**: Status checks, quick output captures, answering a worker (`send`), focusing/demoing a tab, and self-contained dispatches run immediately on the main thread. If a request looks related to an open task but is ambiguous, Buddy stops and asks before creating a duplicate.
+- **Subagent Delegation**:
+  - **Buddy Scout**: When a request requires reading project code or inspecting git history to write a solid prompt brief, Buddy spawns a Scout subagent so file contents never bloat the main chat, then dispatches once the brief is ready.
+  - **Buddy Diagnostician**: Deep log/stack-trace analysis runs in an isolated subagent via `buddy-ctl diagnose`.
+  - **Buddy Watchdog**: After any dispatch or resumed task, Buddy spawns a background Watchdog subagent running `buddy-ctl watch`. It monitors the smallest necessary scope (single task, single project, or all projects) and wakes Buddy the moment a worker asks a question, finishes, or hits an error.
+
+### Orchestrator & Worker Roles
+
+Buddy's configuration (`~/.buddy/config.json`) separates **who coordinates** from **who executes** and **where execution runs**:
+
+- **Orchestrator**: The single agent session you talk to in `~/.buddy/`. Its job is high-level coordination—understanding your goals, triaging requests, relaying questions, and surfacing results. It never modifies project files directly.
+- **Worker Agent & Engine Backend**: The isolated coding session that actually reads files, writes code, and runs tests inside a project directory.
+  - On **terminal engines** (such as `rex` and `herdr`), you can independently configure the `orchestrator_agent` and `worker_agent` harnesses (for example, using `opencode` as your orchestrator while dispatching `agy` or `pi` workers), and override either the `--agent` or `--model` on any task.
+  - On **desktop/API engines** (`opencode`, `t3`), the app or CLI itself hosts the session while Buddy configures the target provider, model, or agent mode for dispatched worker threads.
+
+You can adjust these roles anytime interactively, via the engine-aware `config agents` shortcut, via direct dotted keys, or non-interactively with setup flags:
+
+```sh
+# Interactive TUI (scoped to settings without re-provisioning skills/hooks)
+buddy-ctl config tui
+buddy-ctl config tui --only agents
+
+# Interactive full setup wizard (agents section only)
+buddy-ctl setup --only agents
+
+# Engine-aware shortcut (inspect or update active terminal engine)
+buddy-ctl config agents
+buddy-ctl config agents --orchestrator agy --worker agy
+buddy-ctl config agents --engine herdr --worker pi
+
+# Direct CLI keys (discover all supported keys with `buddy-ctl config keys`)
+buddy-ctl config keys
+buddy-ctl config set engines.rex.orchestrator_agent agy
+buddy-ctl config set engines.rex.worker_agent agy
+
+# Non-interactive setup flags
+buddy-ctl setup --yes --only agents --orchestrator-agent agy --worker-agent agy
+```
+
+---
+
+## CLI Reference (`buddy-ctl`)
+
+While Buddy calls `buddy-ctl` automatically on your behalf, you can also run any command directly for scripting, debugging, or manual control. Run `buddy-ctl --help` or `buddy-ctl <command> --help` for full flag details.
+
+### Setup, Diagnostics & Discovery
+
+| Command | Description |
+| :--- | :--- |
+| `buddy-ctl setup` | Interactive onboarding wizard (`--only <section>`, `--upgrade`, `--yes`, `--dry-run`) |
+| `buddy-ctl update` *(alias: `upgrade`)* | Check GitHub Releases and upgrade `buddy-ctl` and managed assets (`--check`, `--version`, `--dry-run`, `--skip-setup`, `--json`) |
+| `buddy-ctl doctor` | Diagnose installation, config, hooks, engines, and harnesses (`--fix`, `--json`, `--strict`) |
+| `buddy-ctl init` | Initialize `~/.buddy/` directory and default config/state |
+| `buddy-ctl engine` *(alias: `host`)* | Show detected host environment and active engine resolution (`--engine`, `--json`) |
+| `buddy-ctl projects` | List discovered repos (`--query`) or manage roots (`roots`, `add-root`, `remove-root`) |
+| `buddy-ctl config` | Inspect or update `~/.buddy/config.json` (`tui`, `show`, `keys`, `agents`, `get <key>`, `set <key> <val>`) |
+| `buddy-ctl models` | List available models for an engine or agent (`--agent`, `--engine`, `--query`, `--format`) |
+| `buddy-ctl version` | Print CLI version, commit, and build date |
+
+### Dispatch & Task Lifecycle
+
+| Command | Description |
+| :--- | :--- |
+| `buddy-ctl dispatch` | Atomic dispatch with auto main-vs-worktree routing, spawn, prompt injection, and pickup check (`-p`, `-m`, `-t`, `--agent`, `--model`, `--engine`, `--worktree`, `--no-worktree`, `--allow-dirty-main`, `--base`, `--branch`, `--dry-run`, `--force`) |
+| `buddy-ctl batch` | Dispatch multiple tasks across repos concurrently (`--json`, `--file`; supports per-item `worktree`, `allow_dirty_main`, `base`, `branch`) |
+| `buddy-ctl task start` | Start a new worker tab/thread (`-p`, `-t`, `--prompt`, `--agent`, `--model`, `--engine`, `--worktree`, `--no-worktree`, `--allow-dirty-main`, `--base`, `--branch`, `--dry-run`) |
+| `buddy-ctl task adopt` | Bring an out-of-band manual tab/session under Buddy tracking (`-p`, `-w`, `-t`, `--agent`) |
+| `buddy-ctl task update` | Update tracked status or summary (`-p`, `-t`, `--status`, `--summary`) |
+| `buddy-ctl task close` | Stop/close a worker tab or interrupt an active desktop session (`-p`, `-t`, `--remove-worktree`, `--delete-branch`) |
+| `buddy-ctl task clean` | Remove closed tasks from active state and append audit log (`-p`, `-t`, `--close`, `--remove-worktree`, `--delete-branch`, `--all-closed`, `--reason`) |
+| `buddy-ctl task history` | View archived task audit history (`-p`, `--limit`) |
+| `buddy-ctl worktree` | Inspect main-repo routing/dirty diffs and manage git worktrees (`check`, `list`, `setup`, `remove`, `prune`) |
+
+### Inspection, Interaction & Monitoring
+
+| Command | Description |
+| :--- | :--- |
+| `buddy-ctl status` | View tracked projects, tasks, and untracked tabs (`--sync`, `--no-sync`, `--format`, `-p`, `--engine`, `--all-engines`) |
+| `buddy-ctl capture` | Read recent output/scrollback from a worker (`-p`, `-t`, `--lines`, `--raw`) |
+| `buddy-ctl send` | Relay text or a keypress to an active worker (`-p`, `-t`, `--text`, `--key`) |
+| `buddy-ctl focus` | Focus a worker tab or session (`-p`, `-t`) |
+| `buddy-ctl demo` | Open a side-by-side dev server pane next to a worker (`-p`, `-t`, `--cmd`, `--focus-only`) |
+| `buddy-ctl watch` | Poll task(s) until input, demo, completion, or error (`-p`, `-t`, `--all`, `--interval`, `--timeout`, `--notify`) |
+| `buddy-ctl wait` | Wait for an external CLI command or readiness check once or on a poll interval (`--cmd`, `--poll`, `--interval`, `--timeout`, `--debounce`, `--cwd`, `--format`, `--max-output`, `--notify`) |
+| `buddy-ctl diagnose` | Extract error snippets and failure context from worker output (`-p`, `-t`, `--lines`) |
+| `buddy-ctl notify` | Send a macOS desktop notification when enabled in config or with `--force` (`--title`, `--message`, `--force`) |
+
+### Common Examples
+
+```sh
+# Check status across all projects (or across every configured engine)
+buddy-ctl status --format table
+buddy-ctl status --sync --all-engines
+
+# Dispatch a task (auto-routes to main if idle & clean, or to a worktree if busy/dirty)
+buddy-ctl dispatch -p docnotate -m "Add keyboard shortcut to resolve inline comments"
+buddy-ctl dispatch -p docnotate -t perf-fix -a pi -M gemini-4-neon-high -m "Profile render loop"
+buddy-ctl dispatch -p docnotate -t billing --worktree --dry-run -m "Preview worktree plan"
+
+# Inspect main-repo occupancy & pending diffs, or allow unrelated dirty files on idle main
+buddy-ctl worktree check -p docnotate
+buddy-ctl dispatch -p docnotate -t fix-nav --allow-dirty-main -m "Fix navbar layout (do not touch plans/roadmap.md)"
+
+# Manage worktrees directly or remove safely on cleanup
+buddy-ctl worktree list -p docnotate --format table
+buddy-ctl task clean -p docnotate -t perf-fix --close --remove-worktree --reason "merged"
+
+# Inspect output, answer a worker, or open a live demo
+buddy-ctl capture -p docnotate -t perf-fix
+buddy-ctl send -p docnotate -t perf-fix --text "Use requestAnimationFrame batching"
+buddy-ctl demo -p docnotate -t perf-fix --cmd "npm run dev"
+
+# Watch active work, adopt a manual tab, or clean up finished tasks
+buddy-ctl watch --all --interval 5 --timeout 600
+buddy-ctl task adopt -p docnotate -w manual-refactor
+buddy-ctl task clean --all-closed --reason "merged"
+
+# Wait for an external CI run or poll an endpoint until ready
+buddy-ctl wait "gh run watch $(gh run list --commit HEAD --limit 1 --json databaseId --jq '.[0].databaseId')"
+buddy-ctl wait --poll --interval 5 --timeout 120 "curl -sf http://localhost:8080/health"
+
+# Optional: opt in to macOS desktop notifications (off by default)
+buddy-ctl config set notifications.desktop_enabled true
+```
+
+---
+
+## Documentation & Reference
+
+- [OpenCode Desktop Integration Guide](docs/opencode-desktop.md)
+- [Buddy Orchestrator Skill](skills/buddy/SKILL.md)
+- [Buddy Config Management Skill](skills/buddy-config/SKILL.md)
+- [Control Tower System Prompt Template](templates/orchestrator-AGENTS.md)
+- [Worktree Setup Manifest Template (`.wt/setup.toml`)](templates/wt-setup.toml)

@@ -12,9 +12,11 @@ import (
 
 // ThreadStartOutput represents the JSON response from `t3 thread start --json`.
 type ThreadStartOutput struct {
-	ThreadID  string `json:"threadId"`
-	ProjectID string `json:"projectId"`
-	RunID     string `json:"runId"`
+	ThreadID     string `json:"threadId"`
+	ProjectID    string `json:"projectId"`
+	RunID        string `json:"runId"`
+	WorktreePath string `json:"worktreePath,omitempty"`
+	Branch       string `json:"branch,omitempty"`
 }
 
 // PendingRuntimeRequest represents structured pending request metadata when exposed
@@ -42,6 +44,8 @@ type ThreadInfo struct {
 	LastErrorClass            string                 `json:"lastErrorClass,omitempty"`
 	LastErrorCode             string                 `json:"lastErrorCode,omitempty"`
 	UsageLimitResetAt         string                 `json:"usageLimitResetAt,omitempty"`
+	WorktreePath              string                 `json:"worktreePath,omitempty"`
+	Branch                    string                 `json:"branch,omitempty"`
 }
 
 // MessageInfo represents an individual message from `t3 thread show --json`.
@@ -111,7 +115,8 @@ type ThreadStartOptions struct {
 	Prompt      string
 	Provider    string
 	Model       string
-	Worktree    string
+	Worktree    string // --worktree <base-ref> (branch, tag, or commit to branch from)
+	Branch      string // --branch <branch-name> (branch name for the new worktree)
 }
 
 // CommandRunner executes commands and returns stdout or an error.
@@ -271,6 +276,9 @@ func BuildThreadStartArgs(opts ThreadStartOptions) []string {
 	}
 	if opts.Worktree != "" {
 		args = append(args, "--worktree", opts.Worktree)
+	}
+	if opts.Branch != "" {
+		args = append(args, "--branch", opts.Branch)
 	}
 	args = append(args, "--json")
 	return args

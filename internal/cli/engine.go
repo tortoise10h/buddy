@@ -64,7 +64,7 @@ func newEngineCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&flagEngine, "engine", "", "Override engine (rex, t3)")
+	cmd.Flags().StringVar(&flagEngine, "engine", "", "Override engine (rex, herdr, t3, opencode)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output results as JSON")
 
 	return cmd
