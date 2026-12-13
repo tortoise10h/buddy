@@ -350,3 +350,10 @@ buddy-ctl config set notifications.desktop_enabled true
 - [Buddy Config Management Skill](skills/buddy-config/SKILL.md)
 - [Control Tower System Prompt Template](templates/orchestrator-AGENTS.md)
 - [Worktree Setup Manifest Template (`.wt/setup.toml`)](templates/wt-setup.toml)
+
+---
+
+## License
+
+Buddy is licensed under the MIT License; see the [LICENSE](LICENSE) file for details.
+
