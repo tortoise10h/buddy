@@ -46,7 +46,7 @@ Once installed, you are ready to go—no extra configuration is required:
 ### What Happens Automatically
 - **Auto-detection**: Inside OpenCode Desktop, `buddy-ctl` detects the OpenCode runtime environment (`OPENCODE`, `OPENCODE_SESSION_ID`, or `__CFBundleIdentifier=ai.opencode.desktop`) and selects the `opencode` engine automatically.
 - **Shared sessions**: Worker sessions dispatched by Buddy run on the same local server, so you can inspect or jump into them directly in OpenCode Desktop (under **All sessions**, or under the project in the sidebar if you have added that project folder to your sidebar).
-- **Non-destructive cleanup**: Closing or cleaning a task interrupts it if running and removes it from Buddy's active tracking (`~/.buddy/state/opencode.json`), while keeping the full conversation history intact in OpenCode Desktop.
+- **Non-destructive cleanup**: Closing a task interrupts it if running, archives its session (hidden from active Desktop/sidebar views, conversation history preserved), and removes it from Buddy's active tracking (`~/.buddy/state/opencode.json`).
 
 ### Optional: Pin a Default Agent or Model
 By default, Buddy lets OpenCode use its own default agent and model. If you want Buddy-dispatched workers to use a specific agent mode or provider/model, set them once:
@@ -80,7 +80,7 @@ buddy-ctl send -p myapp -t feat-auth --key ctrl-c --engine opencode
 buddy-ctl status --sync --format table --engine opencode
 buddy-ctl task adopt -p myapp -w <ses_id> -t my-task --engine opencode
 
-# Non-destructive close & clean
+# Close (archives the session) & clean
 buddy-ctl task close -p myapp -t feat-auth --engine opencode
 buddy-ctl task clean -p myapp -t feat-auth --reason "merged PR" --engine opencode
 ```
