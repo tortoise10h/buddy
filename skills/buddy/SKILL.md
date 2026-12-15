@@ -172,12 +172,12 @@ invoke_subagent(
   ```sh
   buddy-ctl demo --project <proj> --task <slug> [--cmd "npm run dev"] [--focus-only]
   ```
-- **Close and clean completed task** (never hand-edit `~/.buddy/state/<engine>.json`; keeps worktrees on disk by default unless `--remove-worktree` is passed):
+- **Close and clean completed task** (never hand-edit `~/.buddy/state/<engine>.json`; `task close` alone preserves worktrees unless `--remove-worktree` is passed, while `task clean` **removes the task's git worktree by default**—pass `--keep-worktree` or `--remove-worktree=false` to preserve it):
   ```sh
   buddy-ctl task close --project <proj> --task <slug> [--remove-worktree] [--delete-branch]
-  buddy-ctl task clean --project <proj> --task <slug> --reason "merged and verified" [--remove-worktree] [--delete-branch]
-  # Or in one step:
-  buddy-ctl task clean --project <proj> --task <slug> --close --remove-worktree --reason "merged and verified"
+  buddy-ctl task clean --project <proj> --task <slug> --reason "merged and verified" [--keep-worktree] [--delete-branch]
+  # Or in one step (closes tab and removes worktree by default):
+  buddy-ctl task clean --project <proj> --task <slug> --close --reason "merged and verified"
   ```
 - **Manage worktrees directly**:
   ```sh
@@ -187,7 +187,7 @@ invoke_subagent(
   buddy-ctl worktree remove -p <proj> -t <slug> [--delete-branch] [--force] [--dry-run]
   buddy-ctl worktree prune [-p <proj>] [--dry-run]
   ```
-- **`--force` Consent Rule**: **NEVER** pass `--force` on your own initiative (for `task clean`, `worktree remove`, or `dispatch`). `--force` **requires explicit user agreement in the current conversation**. Always ask the user before passing `--force`.
+- **`--force` Consent Rule**: **NEVER** pass `--force` on your own initiative (for `task clean`, `worktree remove`, or `dispatch`). `--force` **requires explicit user agreement in the current conversation**. Buddy automatically ignores its own internal artifacts (e.g., `.buddy-setup.log`) during worktree cleanup, so only stop and ask the user for confirmation when something genuinely critical or destructive is at stake (such as actual uncommitted code edits, unpushed/unmerged commits with `--delete-branch`, or force-cleaning a non-closed task).
 - **Inspect past cleaned tasks**:
   ```sh
   buddy-ctl task history [--project <proj>] [--task <slug>] [--since 7d] [--limit 20] [--json]
@@ -292,7 +292,7 @@ next_action: "<1-line instruction for parent/user>"
 | `buddy-ctl models` | `[-a/--agent <name>] [--engine <eng>] [-q/--query <q>] [-f/--format json\|table\|brief]` — List available models for the target agent or engine. |
 | `buddy-ctl task update` | `-p <proj> -t <slug> --status <status> [--summary "<text>"]` — Manually update cached status/summary. |
 | `buddy-ctl task close` | `-p <proj> -t <slug> [--remove-worktree] [--delete-branch] [--force]` — Close task window in multiplexer and mark closed (keeps worktree unless `--remove-worktree`). |
-| `buddy-ctl task clean` | `-p <proj> -t <slug> [--reason "..."] [--close] [--remove-worktree] [--delete-branch] [--force] [--all-closed] [--prune-empty-project] [--dry-run]` — Remove closed task from active state and append audit record to `~/.buddy/history/tasks.jsonl` (`--force` requires explicit user consent). |
+| `buddy-ctl task clean` | `-p <proj> -t <slug> [--reason "..."] [--close] [--keep-worktree] [--remove-worktree=false] [--delete-branch] [--force] [--all-closed] [--prune-empty-project] [--dry-run]` — Remove closed task from active state, safely remove its worktree by default (ignoring internal artifacts like `.buddy-setup.log`), and append audit record to `~/.buddy/history/tasks.jsonl` (`--force` requires explicit user consent for genuinely destructive cases). |
 | `buddy-ctl task history` | `[-p <proj>] [-t <slug>] [--engine <eng>] [--since 7d] [--limit 20] [--json]` — Query append-only task cleanup history, newest first. |
 | `buddy-ctl status` | `[--sync] [--no-sync] [--format json\|table\|brief] [--engine <eng>]` — View tracked projects, tasks, and `untracked_windows` (auto-syncs if Rex cache >45s old unless `--no-sync`). |
 | `buddy-ctl watch` | `[--project <P> --task <T>] \| [--project <P>] \| [--all] [--interval 5] [--timeout 600] [--debounce 2] [--notify]` — Block until a watched task hits `waiting_for_input`, `ready_for_demo`, or `error` (desktop alerts follow `notifications.desktop_enabled`, off by default; pass `--notify` to force on). |

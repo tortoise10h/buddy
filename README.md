@@ -285,7 +285,7 @@ While Buddy calls `buddy-ctl` automatically on your behalf, you can also run any
 | `buddy-ctl task adopt` | Bring an out-of-band manual tab/session under Buddy tracking (`-p`, `-w`, `-t`, `--agent`) |
 | `buddy-ctl task update` | Update tracked status or summary (`-p`, `-t`, `--status`, `--summary`) |
 | `buddy-ctl task close` | Stop/close a worker tab or interrupt an active desktop session (`-p`, `-t`, `--remove-worktree`, `--delete-branch`) |
-| `buddy-ctl task clean` | Remove closed tasks from active state and append audit log (`-p`, `-t`, `--close`, `--remove-worktree`, `--delete-branch`, `--all-closed`, `--reason`) |
+| `buddy-ctl task clean` | Remove closed tasks from active state, remove task worktrees by default, and append audit log (`-p`, `-t`, `--close`, `--keep-worktree`, `--delete-branch`, `--all-closed`, `--reason`) |
 | `buddy-ctl task history` | View archived task audit history (`-p`, `--limit`) |
 | `buddy-ctl worktree` | Inspect main-repo routing/dirty diffs and manage git worktrees (`check`, `list`, `setup`, `remove`, `prune`) |
 
@@ -319,9 +319,9 @@ buddy-ctl dispatch -p docnotate -t billing --worktree --dry-run -m "Preview work
 buddy-ctl worktree check -p docnotate
 buddy-ctl dispatch -p docnotate -t fix-nav --allow-dirty-main -m "Fix navbar layout (do not touch plans/roadmap.md)"
 
-# Manage worktrees directly or remove safely on cleanup
+# Manage worktrees directly or clean up tasks (removes task worktrees by default; pass --keep-worktree to preserve)
 buddy-ctl worktree list -p docnotate --format table
-buddy-ctl task clean -p docnotate -t perf-fix --close --remove-worktree --reason "merged"
+buddy-ctl task clean -p docnotate -t perf-fix --close --reason "merged"
 
 # Inspect output, answer a worker, or open a live demo
 buddy-ctl capture -p docnotate -t perf-fix

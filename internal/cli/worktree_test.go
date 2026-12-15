@@ -371,15 +371,15 @@ func TestTaskClean_RemoveWorktreeFlag_RespectsDirtyGuard(t *testing.T) {
 		return nil
 	})
 
-	// 1. Dirty worktree -> task clean --remove-worktree MUST fail and leave task in state!
+	// 1. Dirty worktree -> default task clean MUST fail and leave task in state!
 	dirtyFile := filepath.Join(created.Path, "wip.txt")
 	if err := os.WriteFile(dirtyFile, []byte("uncommitted\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	cmd1 := newTaskCleanCmd()
-	cmd1.SetArgs([]string{"-p", "myapp", "-t", "feat-clean", "--remove-worktree"})
+	cmd1.SetArgs([]string{"-p", "myapp", "-t", "feat-clean"})
 	if err := cmd1.Execute(); err == nil || !strings.Contains(err.Error(), "uncommitted") {
-		t.Fatalf("expected dirty refusal on clean --remove-worktree, got: %v", err)
+		t.Fatalf("expected dirty refusal on default clean, got: %v", err)
 	}
 	st, _ := state.LoadStateForEngine("rex")
 	projAfter := st.Projects["myapp"]
@@ -387,18 +387,21 @@ func TestTaskClean_RemoveWorktreeFlag_RespectsDirtyGuard(t *testing.T) {
 		t.Fatalf("task should remain in state after refused worktree removal: %v", err)
 	}
 
-	// 2. Clean worktree -> task clean --remove-worktree removes worktree AND cleans state!
+	// 2. Clean worktree (with only .buddy-setup.log) -> default task clean removes worktree AND cleans state!
 	_ = os.Remove(dirtyFile)
+	if err := os.WriteFile(filepath.Join(created.Path, worktree.SetupLogFile), []byte("[setup] ok\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
 	cmd2 := newTaskCleanCmd()
 	cmd2.SetOut(&out)
 	cmd2.SetErr(&out)
-	cmd2.SetArgs([]string{"-p", "myapp", "-t", "feat-clean", "--remove-worktree", "--reason", "merged"})
+	cmd2.SetArgs([]string{"-p", "myapp", "-t", "feat-clean", "--reason", "merged"})
 	if err := cmd2.Execute(); err != nil {
-		t.Fatalf("clean --remove-worktree on clean wt failed: %v", err)
+		t.Fatalf("default clean on worktree with only %s failed: %v", worktree.SetupLogFile, err)
 	}
 	if _, err := os.Stat(created.Path); !os.IsNotExist(err) {
-		t.Fatalf("expected worktree directory %q to be removed", created.Path)
+		t.Fatalf("expected worktree directory %q to be removed by default", created.Path)
 	}
 	if !strings.Contains(out.String(), `"worktree_removed": true`) {
 		t.Errorf("expected worktree_removed=true in JSON output:\n%s", out.String())
@@ -831,5 +834,244 @@ func TestDispatch_AllowDirtyMain_RunsOnMainWhenIdleAndIsolatesWhenBusy(t *testin
 	cmd3.SetArgs([]string{"-p", "docnotate", "-t", "search-box", "-m", "add search box", "--no-worktree"})
 	if err := cmd3.Execute(); err == nil || !strings.Contains(err.Error(), "occupied by active task") {
 		t.Fatalf("expected --no-worktree on occupied main to fail, got: %v", err)
+	}
+}
+
+func TestTaskClean_KeepWorktreeAndFlagCompat(t *testing.T) {
+	clearAllHostSignals(t)
+	buddyDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", buddyDir)
+	t.Setenv("BUDDY_ENGINE", "rex")
+
+	projectsRoot := t.TempDir()
+	repoDir := filepath.Join(projectsRoot, "myapp")
+	initCLIGitRepo(t, repoDir)
+
+	seedWT := func(slug string) *worktree.CreateResult {
+		t.Helper()
+		wtPath, _, err := worktree.ResolveWorktreePath(buddyDir, "", "myapp", slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := worktree.Create(context.Background(), worktree.CreateOptions{
+			MainRepoPath: repoDir,
+			TargetPath:   wtPath,
+			Branch:       "buddy/" + slug,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = state.MutateStateForEngine("rex", func(s *state.State) error {
+			b := created.Branch
+			p := created.Path
+			s.RecordTask("myapp", repoDir, "sess_1", "myapp", state.TaskState{
+				TaskSlug:      slug,
+				Engine:        "rex",
+				WindowID:      "win_" + slug,
+				AgentBlockID:  "blk_" + slug,
+				Cwd:           p,
+				WorktreePath:  &p,
+				Branch:        &b,
+				WorktreeOwner: "buddy",
+				BaseRef:       created.BaseRef,
+				Status:        "closed",
+			})
+			return nil
+		})
+		return created
+	}
+
+	// 1. Conflicting --keep-worktree and --remove-worktree=true must return error.
+	wt1 := seedWT("keep-one")
+	conflictCmd := newTaskCleanCmd()
+	conflictCmd.SetArgs([]string{"-p", "myapp", "-t", "keep-one", "--keep-worktree", "--remove-worktree"})
+	if err := conflictCmd.Execute(); err == nil || !strings.Contains(err.Error(), "conflicting flags") {
+		t.Fatalf("expected conflicting flags error, got: %v", err)
+	}
+
+	// 2. Dry-run with --keep-worktree reports would_remove_worktree=false; default dry-run reports true.
+	var dryKeepOut bytes.Buffer
+	dryKeepCmd := newTaskCleanCmd()
+	dryKeepCmd.SetOut(&dryKeepOut)
+	dryKeepCmd.SetArgs([]string{"-p", "myapp", "-t", "keep-one", "--keep-worktree", "--dry-run"})
+	if err := dryKeepCmd.Execute(); err != nil {
+		t.Fatalf("dry-run --keep-worktree failed: %v", err)
+	}
+	var dryKeepResp map[string]any
+	_ = json.Unmarshal(dryKeepOut.Bytes(), &dryKeepResp)
+	if dryKeepResp["would_remove_worktree"] != false {
+		t.Errorf("dry-run --keep-worktree would_remove_worktree = %v, want false", dryKeepResp["would_remove_worktree"])
+	}
+
+	var dryDefOut bytes.Buffer
+	dryDefCmd := newTaskCleanCmd()
+	dryDefCmd.SetOut(&dryDefOut)
+	dryDefCmd.SetArgs([]string{"-p", "myapp", "-t", "keep-one", "--dry-run"})
+	if err := dryDefCmd.Execute(); err != nil {
+		t.Fatalf("default dry-run failed: %v", err)
+	}
+	var dryDefResp map[string]any
+	_ = json.Unmarshal(dryDefOut.Bytes(), &dryDefResp)
+	if dryDefResp["would_remove_worktree"] != true {
+		t.Errorf("default dry-run would_remove_worktree = %v, want true", dryDefResp["would_remove_worktree"])
+	}
+
+	// 3. --keep-worktree preserves worktree on disk while cleaning state.
+	var out1 bytes.Buffer
+	cmd1 := newTaskCleanCmd()
+	cmd1.SetOut(&out1)
+	cmd1.SetArgs([]string{"-p", "myapp", "-t", "keep-one", "--keep-worktree", "--reason", "keep checkout"})
+	if err := cmd1.Execute(); err != nil {
+		t.Fatalf("clean --keep-worktree failed: %v", err)
+	}
+	if _, err := os.Stat(wt1.Path); err != nil {
+		t.Fatalf("expected worktree %q to be preserved with --keep-worktree: %v", wt1.Path, err)
+	}
+	st, _ := state.LoadStateForEngine("rex")
+	if _, ok := st.Projects["myapp"].Tasks["keep-one"]; ok {
+		t.Errorf("expected keep-one to be removed from state")
+	}
+
+	// 4. --remove-worktree=false also preserves worktree on disk.
+	wt2 := seedWT("keep-two")
+	var out2 bytes.Buffer
+	cmd2 := newTaskCleanCmd()
+	cmd2.SetOut(&out2)
+	cmd2.SetArgs([]string{"-p", "myapp", "-t", "keep-two", "--remove-worktree=false"})
+	if err := cmd2.Execute(); err != nil {
+		t.Fatalf("clean --remove-worktree=false failed: %v", err)
+	}
+	if _, err := os.Stat(wt2.Path); err != nil {
+		t.Fatalf("expected worktree %q to be preserved with --remove-worktree=false: %v", wt2.Path, err)
+	}
+
+	// 5. Explicit --remove-worktree remains compatible and removes worktree.
+	wt3 := seedWT("compat-rm")
+	var out3 bytes.Buffer
+	cmd3 := newTaskCleanCmd()
+	cmd3.SetOut(&out3)
+	cmd3.SetArgs([]string{"-p", "myapp", "-t", "compat-rm", "--remove-worktree"})
+	if err := cmd3.Execute(); err != nil {
+		t.Fatalf("clean --remove-worktree failed: %v", err)
+	}
+	if _, err := os.Stat(wt3.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree %q to be removed", wt3.Path)
+	}
+}
+
+func TestTaskClean_AllClosed_DefaultRemovesWorktreesAndSkipsDirty(t *testing.T) {
+	clearAllHostSignals(t)
+	buddyDir := t.TempDir()
+	t.Setenv("BUDDY_DIR", buddyDir)
+	t.Setenv("BUDDY_ENGINE", "rex")
+
+	projectsRoot := t.TempDir()
+	repoDir := filepath.Join(projectsRoot, "myapp")
+	initCLIGitRepo(t, repoDir)
+
+	makeWT := func(slug string) *worktree.CreateResult {
+		t.Helper()
+		wtPath, _, err := worktree.ResolveWorktreePath(buddyDir, "", "myapp", slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := worktree.Create(context.Background(), worktree.CreateOptions{
+			MainRepoPath: repoDir,
+			TargetPath:   wtPath,
+			Branch:       "buddy/" + slug,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = state.MutateStateForEngine("rex", func(s *state.State) error {
+			b := created.Branch
+			p := created.Path
+			s.RecordTask("myapp", repoDir, "sess_1", "myapp", state.TaskState{
+				TaskSlug:      slug,
+				Engine:        "rex",
+				WindowID:      "win_" + slug,
+				AgentBlockID:  "blk_" + slug,
+				Cwd:           p,
+				WorktreePath:  &p,
+				Branch:        &b,
+				WorktreeOwner: "buddy",
+				BaseRef:       created.BaseRef,
+				Status:        "closed",
+			})
+			return nil
+		})
+		return created
+	}
+
+	wtClean := makeWT("wt-clean")
+	// Add .buddy-setup.log to wtClean — must still be treated as clean and removed.
+	if err := os.WriteFile(filepath.Join(wtClean.Path, worktree.SetupLogFile), []byte("log\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	wtDirty := makeWT("wt-dirty")
+	if err := os.WriteFile(filepath.Join(wtDirty.Path, "uncommitted.go"), []byte("package x\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dry-run should preview cleaning wt-clean and skipping wt-dirty without touching disk.
+	var dryOut bytes.Buffer
+	dryCmd := newTaskCleanCmd()
+	dryCmd.SetOut(&dryOut)
+	dryCmd.SetArgs([]string{"--all-closed", "--dry-run"})
+	if err := dryCmd.Execute(); err != nil {
+		t.Fatalf("all-closed dry-run failed: %v", err)
+	}
+	var dryResp map[string]any
+	_ = json.Unmarshal(dryOut.Bytes(), &dryResp)
+	if dryResp["count"] != float64(1) || dryResp["skipped_count"] != float64(1) {
+		t.Fatalf("expected dry-run count=1 skipped_count=1, got: %s", dryOut.String())
+	}
+	if _, err := os.Stat(wtClean.Path); err != nil {
+		t.Fatalf("dry-run must not remove %q", wtClean.Path)
+	}
+
+	// 2. Real --all-closed removes wt-clean (and its worktree), skips wt-dirty (keeping state + worktree).
+	var out bytes.Buffer
+	cmd := newTaskCleanCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--all-closed", "--reason", "eod"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("all-closed failed: %v", err)
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(out.Bytes(), &resp)
+	if resp["count"] != float64(1) || resp["skipped_count"] != float64(1) {
+		t.Fatalf("expected count=1 skipped_count=1, got: %s", out.String())
+	}
+	if _, err := os.Stat(wtClean.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected wt-clean directory %q to be removed", wtClean.Path)
+	}
+	if _, err := os.Stat(wtDirty.Path); err != nil {
+		t.Fatalf("expected wt-dirty directory %q to remain on disk", wtDirty.Path)
+	}
+
+	st, _ := state.LoadStateForEngine("rex")
+	if _, ok := st.Projects["myapp"].Tasks["wt-clean"]; ok {
+		t.Errorf("wt-clean should be removed from state")
+	}
+	if _, ok := st.Projects["myapp"].Tasks["wt-dirty"]; !ok {
+		t.Errorf("wt-dirty should remain in state when skipped for dirty worktree")
+	}
+
+	// 3. --all-closed --keep-worktree cleans wt-dirty from state while preserving its dirty worktree.
+	var keepOut bytes.Buffer
+	keepCmd := newTaskCleanCmd()
+	keepCmd.SetOut(&keepOut)
+	keepCmd.SetArgs([]string{"--all-closed", "--keep-worktree"})
+	if err := keepCmd.Execute(); err != nil {
+		t.Fatalf("all-closed --keep-worktree failed: %v", err)
+	}
+	if _, err := os.Stat(wtDirty.Path); err != nil {
+		t.Fatalf("expected wt-dirty directory %q to remain with --keep-worktree", wtDirty.Path)
+	}
+	st2, _ := state.LoadStateForEngine("rex")
+	if _, ok := st2.Projects["myapp"].Tasks["wt-dirty"]; ok {
+		t.Errorf("wt-dirty should be cleaned from state with --keep-worktree")
 	}
 }
