@@ -371,7 +371,7 @@ func TestTaskClean_DryRunAndHelpText(t *testing.T) {
 		t.Errorf("dry-run created history file")
 	}
 
-	// Verify --help text contains explicit user consent wording for --force.
+	// Verify --help text contains explicit user consent wording for --force and documents --keep-worktree.
 	helpCmd := newTaskCleanCmd()
 	var helpOut bytes.Buffer
 	helpCmd.SetOut(&helpOut)
@@ -379,6 +379,9 @@ func TestTaskClean_DryRunAndHelpText(t *testing.T) {
 	_ = helpCmd.Execute()
 	if !strings.Contains(helpOut.String(), "requires explicit user consent from the user in the current conversation") {
 		t.Errorf("--help text missing explicit user consent wording: %s", helpOut.String())
+	}
+	if !strings.Contains(helpOut.String(), "--keep-worktree") {
+		t.Errorf("--help text missing --keep-worktree flag: %s", helpOut.String())
 	}
 }
 

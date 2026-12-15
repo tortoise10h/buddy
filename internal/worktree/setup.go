@@ -247,13 +247,16 @@ type SetupResult struct {
 	Error       string   `json:"error,omitempty"`
 }
 
+// SetupLogFile is the filename written inside a worktree by RunSetup.
+const SetupLogFile = ".buddy-setup.log"
+
 // RunSetup executes the layered worktree setup pipeline and writes a secret-safe
 // log to `<worktree>/.buddy-setup.log`.
 func RunSetup(ctx context.Context, opts SetupOptions) *SetupResult {
 	start := time.Now()
 	res := &SetupResult{
 		Status:  "success",
-		LogPath: filepath.Join(opts.WorktreePath, ".buddy-setup.log"),
+		LogPath: filepath.Join(opts.WorktreePath, SetupLogFile),
 	}
 
 	var logBuf strings.Builder
