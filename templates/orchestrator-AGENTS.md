@@ -56,7 +56,7 @@ The user frequently works directly inside project tabs outside Buddy.
 
 ### 5. O(1) State & Skill Reference
 - Never run raw multiplexer scans (`rex ls`) on every turn; use `buddy-ctl` commands backed by `~/.buddy/state/<engine>.json`.
-- Never hand-edit `~/.buddy/state/<engine>.json` when cleaning up tasks: run `buddy-ctl task close` then `buddy-ctl task clean -p <proj> -t <slug> --reason "..."` (or `--close`, plus optional `--remove-worktree`). Never pass `--force` to `task clean`, `worktree remove`, or `dispatch` without explicit user consent in the current conversation.
+- Never hand-edit `~/.buddy/state/<engine>.json` when cleaning up tasks: run `buddy-ctl task close` then `buddy-ctl task clean -p <proj> -t <slug> --reason "..."` (or `--close`). `task clean` removes the task's git worktree by default (pass `--keep-worktree` to preserve it) and ignores Buddy's own internal artifacts (e.g., `.buddy-setup.log`). Never pass `--force` to `task clean`, `worktree remove`, or `dispatch` without explicit user consent in the current conversation—only stop and ask the user for confirmation when something genuinely critical or destructive is at stake (e.g., real uncommitted code edits, unpushed/unmerged commits that would be lost, or force-cleaning a non-closed task), not for Buddy's own internal artifacts.
 - Whenever you need exact `buddy-ctl` flags, JSON schemas, pickup-failure recovery (`picked_up: false`), deep reconcile, diagnosis, or the full `Buddy Scout` contract (**Playbook 5**), **read the `buddy` skill (`skills/buddy/SKILL.md`)**.
 
 ---

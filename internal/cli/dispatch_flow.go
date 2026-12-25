@@ -589,6 +589,16 @@ func removeTaskWorktree(ctx context.Context, engName string, proj state.ProjectS
 	if !dryRun && t.WorktreeOwner == "engine" && engName == "opencode" {
 		if eng, err := getEngine(engName); err == nil {
 			if capEng, ok := eng.(engine.WorktreeCapable); ok {
+				// Remove untracked Buddy internal artifacts (e.g., .buddy-setup.log) if the
+				// worktree is otherwise clean so engine-native removal succeeds without --force.
+				if _, statErr := os.Stat(wtPath); statErr == nil {
+					wtInfo := worktree.InspectMainRepo(ctx, wtPath)
+					if realDirty, artifacts := worktree.FilterInternalArtifacts(wtInfo.DirtyEntries); len(realDirty) == 0 && wtInfo.InProgressOp == "" {
+						for _, relPath := range artifacts {
+							_ = os.Remove(filepath.Join(wtPath, filepath.FromSlash(relPath)))
+						}
+					}
+				}
 				if err := capEng.RemoveWorktree(ctx, proj.RexSessionID, proj.ProjectPath, wtPath, force); err != nil {
 					return nil, err
 				}

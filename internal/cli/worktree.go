@@ -183,6 +183,7 @@ func newWorktreeListCmd() *cobra.Command {
 						branch = *t.Branch
 					}
 					info := worktree.InspectMainRepo(cmd.Context(), wtPath)
+					realDirty, _ := worktree.FilterInternalArtifacts(info.DirtyEntries)
 					items = append(items, worktreeListItem{
 						Project:  pName,
 						TaskSlug: slug,
@@ -191,7 +192,7 @@ func newWorktreeListCmd() *cobra.Command {
 						Branch:   branch,
 						Owner:    t.WorktreeOwner,
 						Status:   t.Status,
-						IsDirty:  info.IsDirty,
+						IsDirty:  len(realDirty) > 0,
 						Ports:    t.Ports,
 					})
 				}
@@ -206,12 +207,13 @@ func newWorktreeListCmd() *cobra.Command {
 								continue
 							}
 							info := worktree.InspectMainRepo(cmd.Context(), ge.Path)
+							realDirty, _ := worktree.FilterInternalArtifacts(info.DirtyEntries)
 							items = append(items, worktreeListItem{
 								Project:   pName,
 								Path:      ge.Path,
 								Branch:    ge.Branch,
 								Status:    "untracked",
-								IsDirty:   info.IsDirty,
+								IsDirty:   len(realDirty) > 0,
 								Untracked: true,
 							})
 						}
