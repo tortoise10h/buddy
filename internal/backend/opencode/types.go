@@ -161,9 +161,13 @@ type ListSessionsOptions struct {
 
 // MessagePart represents a single content block inside an assistant message.
 type MessagePart struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
-	Name string `json:"name,omitempty"`
+	Type      string          `json:"type"`
+	Text      string          `json:"text,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Tool      string          `json:"tool,omitempty"`
+	Input     json.RawMessage `json:"input,omitempty"`
+	State     json.RawMessage `json:"state,omitempty"`
+	Questions []QuestionItem  `json:"questions,omitempty"`
 }
 
 // MessageInfo represents an item returned by GET /api/session/{sessionID}/message.
@@ -189,8 +193,13 @@ func (m MessageInfo) ExtractText() string {
 	if len(m.Content) > 0 {
 		var parts []string
 		for _, p := range m.Content {
-			if p.Type == "text" {
+			switch p.Type {
+			case "text":
 				if t := strings.TrimSpace(p.Text); t != "" {
+					parts = append(parts, t)
+				}
+			case "tool":
+				if t := questionToolText(p); t != "" {
 					parts = append(parts, t)
 				}
 			}
@@ -281,6 +290,108 @@ func (f FormRequest) Summary() string {
 		}
 	}
 	return "Waiting for form input"
+}
+
+// QuestionOption represents one selectable answer for an OpenCode question.
+type QuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// QuestionItem represents one question in an OpenCode Question API request.
+type QuestionItem struct {
+	Header   string           `json:"header,omitempty"`
+	Question string           `json:"question"`
+	Options  []QuestionOption `json:"options,omitempty"`
+}
+
+// QuestionRequest represents a pending question from GET /api/session/{id}/question.
+type QuestionRequest struct {
+	ID        string         `json:"id"`
+	SessionID string         `json:"sessionID,omitempty"`
+	Questions []QuestionItem `json:"questions"`
+}
+
+// Summary returns a concise description of the pending question request.
+func (q QuestionRequest) Summary() string {
+	for _, item := range q.Questions {
+		for _, s := range []string{item.Question, item.Header} {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return "Waiting for question answer"
+}
+
+// FormatQuestionItems renders question headers, prompts, and option labels as plain text.
+func FormatQuestionItems(items []QuestionItem) string {
+	var lines []string
+	for _, item := range items {
+		if header := strings.TrimSpace(item.Header); header != "" {
+			lines = append(lines, header)
+		}
+		if question := strings.TrimSpace(item.Question); question != "" {
+			lines = append(lines, question)
+		}
+		for _, opt := range item.Options {
+			if label := strings.TrimSpace(opt.Label); label != "" {
+				lines = append(lines, "- "+label)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func questionToolText(p MessagePart) string {
+	tool := strings.TrimSpace(p.Tool)
+	if tool == "" {
+		tool = strings.TrimSpace(p.Name)
+	}
+	if !strings.EqualFold(tool, "question") {
+		return ""
+	}
+	var candidates [][]QuestionItem
+	if len(p.Questions) > 0 {
+		candidates = append(candidates, p.Questions)
+	}
+	if len(p.Input) > 0 {
+		candidates = append(candidates, decodeQuestionItems(p.Input))
+	}
+	if len(p.State) > 0 {
+		var state struct {
+			Questions []QuestionItem  `json:"questions"`
+			Input     json.RawMessage `json:"input"`
+		}
+		if err := json.Unmarshal(p.State, &state); err == nil {
+			if len(state.Questions) > 0 {
+				candidates = append(candidates, state.Questions)
+			}
+			if len(state.Input) > 0 {
+				candidates = append(candidates, decodeQuestionItems(state.Input))
+			}
+		}
+	}
+	for _, items := range candidates {
+		if text := FormatQuestionItems(items); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func decodeQuestionItems(raw json.RawMessage) []QuestionItem {
+	var payload struct {
+		Questions []QuestionItem `json:"questions"`
+	}
+	if err := json.Unmarshal(raw, &payload); err == nil && len(payload.Questions) > 0 {
+		return payload.Questions
+	}
+	var items []QuestionItem
+	if err := json.Unmarshal(raw, &items); err == nil {
+		return items
+	}
+	return nil
 }
 
 // WorktreeCreateRequest is the JSON payload for POST /api/worktree.

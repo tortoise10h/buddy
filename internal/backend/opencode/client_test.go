@@ -62,6 +62,8 @@ func TestHTTPClient_CoreEndpointsAndBasicAuth(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[{"id":"perm_1","action":"bash","resource":"rm -rf"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_new123/form":
 			_, _ = w.Write([]byte(`{"data":[{"id":"form_1","title":"Pick target branch"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_new123/question":
+			_, _ = w.Write([]byte(`{"data":[{"id":"q_1","questions":[{"header":"Database","question":"Which database?","options":[{"label":"Postgres","description":"Use Postgres"},{"label":"SQLite"}]}]}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -131,6 +133,15 @@ func TestHTTPClient_CoreEndpointsAndBasicAuth(t *testing.T) {
 		t.Fatalf("ListForms failed: forms=%+v err=%v", forms, err)
 	}
 
+	questions, err := client.ListQuestions(ctx, "ses_new123")
+	if err != nil || len(questions) != 1 || questions[0].ID != "q_1" || questions[0].Summary() != "Which database?" {
+		t.Fatalf("ListQuestions failed: questions=%+v err=%v", questions, err)
+	}
+	opts := questions[0].Questions[0].Options
+	if len(opts) != 2 || opts[0].Label != "Postgres" || opts[0].Description != "Use Postgres" || opts[1].Label != "SQLite" {
+		t.Fatalf("unexpected question options: %+v", opts)
+	}
+
 	_, err = client.GetSession(ctx, "ses_missing")
 	if !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("expected ErrSessionNotFound, got %v", err)
@@ -144,6 +155,29 @@ func TestHTTPClient_CoreEndpointsAndBasicAuth(t *testing.T) {
 	_, err = badClient.Info(ctx)
 	if !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected ErrUnauthorized, got %v", err)
+	}
+}
+
+func TestQuestionRequestSummaryFallback(t *testing.T) {
+	if got := (QuestionRequest{}).Summary(); got != "Waiting for question answer" {
+		t.Fatalf("unexpected empty summary: %q", got)
+	}
+	req := QuestionRequest{Questions: []QuestionItem{{Header: "Database"}}}
+	if got := req.Summary(); got != "Database" {
+		t.Fatalf("expected header fallback, got %q", got)
+	}
+}
+
+func TestMessageInfoExtractTextQuestionToolPart(t *testing.T) {
+	raw := `{"id":"m1","type":"assistant","content":[{"type":"text","text":"I need one detail."},{"type":"tool","tool":"question","state":{"status":"pending","input":{"questions":[{"header":"Database","question":"Which database?","options":[{"label":"Postgres"},{"label":"SQLite"}]}]}}}]}`
+	var msg MessageInfo
+	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+		t.Fatalf("unmarshal message: %v", err)
+	}
+	got := msg.ExtractText()
+	want := "I need one detail.\nDatabase\nWhich database?\n- Postgres\n- SQLite"
+	if got != want {
+		t.Fatalf("unexpected text:\n got: %q\nwant: %q", got, want)
 	}
 }
 

@@ -258,7 +258,8 @@ func (e *OpenCodeEngine) Capture(ctx context.Context, sessionID, blockID string,
 		return "", fmt.Errorf("opencode list messages: %w", err)
 	}
 
-	return formatOpenCodeCapture(sess, isActive, msgs, lines), nil
+	questions, _ := e.client.ListQuestions(ctx, blockID)
+	return formatOpenCodeCapture(sess, isActive, msgs, questions, lines), nil
 }
 
 // Close is non-destructive: if the session is actively running on the shared server,
@@ -409,6 +410,14 @@ func (e *OpenCodeEngine) ProbeStatusWithActive(ctx context.Context, sessionID st
 			Summary: oneLineSummary(forms[0].Summary()),
 		}, nil
 	}
+	if questions, qErr := e.client.ListQuestions(ctx, sessionID); qErr == nil && len(questions) > 0 {
+		return TaskStatusProbe{
+			Status:  "waiting_for_input",
+			Working: false,
+			Event:   "waiting_for_input",
+			Summary: oneLineSummary(questions[0].Summary()),
+		}, nil
+	}
 
 	// 2. Actively running on the server.
 	if act, running := activeMap[sessionID]; running && (act.Type == "" || strings.EqualFold(act.Type, "running")) {
@@ -436,7 +445,7 @@ func (e *OpenCodeEngine) ProbeStatusWithActive(ctx context.Context, sessionID st
 
 	// 3. Idle / settled: inspect recent messages for summary or error details.
 	msgs, _ := e.client.ListMessages(ctx, sessionID, 20, "desc")
-	snapshot := formatOpenCodeCapture(sess, false, msgs, 0)
+	snapshot := formatOpenCodeCapture(sess, false, msgs, nil, 0)
 
 	outcome := strings.ToLower(strings.TrimSpace(sess.Outcome))
 	switch outcome {
@@ -607,7 +616,7 @@ func extractOpenCodeErrorSummary(msgs []opencode.MessageInfo, outcome string) st
 	return "Session ended with outcome: " + outcome
 }
 
-func formatOpenCodeCapture(sess *opencode.SessionInfo, isActive bool, msgs []opencode.MessageInfo, lines int) string {
+func formatOpenCodeCapture(sess *opencode.SessionInfo, isActive bool, msgs []opencode.MessageInfo, questions []opencode.QuestionRequest, lines int) string {
 	var b strings.Builder
 	status := "idle"
 	if isActive {
@@ -654,6 +663,11 @@ func formatOpenCodeCapture(sess *opencode.SessionInfo, isActive bool, msgs []ope
 		}
 	}
 
+	if block := formatPendingQuestions(questions); block != "" {
+		b.WriteString("\n\n")
+		b.WriteString(block)
+	}
+
 	formatted := b.String()
 	if lines <= 0 {
 		return formatted
@@ -663,6 +677,19 @@ func formatOpenCodeCapture(sess *opencode.SessionInfo, isActive bool, msgs []ope
 		return formatted
 	}
 	return strings.Join(allLines[len(allLines)-lines:], "\n")
+}
+
+func formatPendingQuestions(questions []opencode.QuestionRequest) string {
+	var blocks []string
+	for _, req := range questions {
+		if text := opencode.FormatQuestionItems(req.Questions); text != "" {
+			blocks = append(blocks, text)
+		}
+	}
+	if len(blocks) == 0 {
+		return ""
+	}
+	return "[question pending]\n" + strings.Join(blocks, "\n\n")
 }
 
 func defaultFocusOpenCodeDesktop(ctx context.Context) error {

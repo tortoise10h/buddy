@@ -26,24 +26,26 @@ type mockOpenCodeClient struct {
 	updatedSess  *opencode.SessionInfo
 	updateErr    error
 
-	session     *opencode.SessionInfo
-	sessionErr  error
-	activeMap   map[string]opencode.SessionActive
-	activeErr   error
-	messages    []opencode.MessageInfo
-	messagesErr error
-	permissions []opencode.PermissionRequest
-	forms       []opencode.FormRequest
-	sessions    []opencode.SessionInfo
-	projects    []opencode.Project
+	session      *opencode.SessionInfo
+	sessionErr   error
+	activeMap    map[string]opencode.SessionActive
+	activeErr    error
+	messages     []opencode.MessageInfo
+	messagesErr  error
+	permissions  []opencode.PermissionRequest
+	forms        []opencode.FormRequest
+	questions    []opencode.QuestionRequest
+	questionsErr error
+	sessions     []opencode.SessionInfo
+	projects     []opencode.Project
 
-	createWTReq    opencode.WorktreeCreateRequest
-	createWTOut    *opencode.WorktreeInfo
-	createWTErr    error
-	listWTOut      []opencode.WorktreeDirectory
-	removeWTReq    opencode.WorktreeRemoveRequest
-	removeWTErr    error
-	refreshProjID  string
+	createWTReq   opencode.WorktreeCreateRequest
+	createWTOut   *opencode.WorktreeInfo
+	createWTErr   error
+	listWTOut     []opencode.WorktreeDirectory
+	removeWTReq   opencode.WorktreeRemoveRequest
+	removeWTErr   error
+	refreshProjID string
 }
 
 func (m *mockOpenCodeClient) Info(ctx context.Context) (*opencode.ServerInfo, error) {
@@ -109,6 +111,12 @@ func (m *mockOpenCodeClient) ListPermissions(ctx context.Context, sessionID stri
 }
 func (m *mockOpenCodeClient) ListForms(ctx context.Context, sessionID string) ([]opencode.FormRequest, error) {
 	return m.forms, nil
+}
+func (m *mockOpenCodeClient) ListQuestions(ctx context.Context, sessionID string) ([]opencode.QuestionRequest, error) {
+	if m.questionsErr != nil {
+		return nil, m.questionsErr
+	}
+	return m.questions, nil
 }
 func (m *mockOpenCodeClient) SubscribeEvents(ctx context.Context, types []string) (<-chan opencode.SSEEvent, error) {
 	return nil, nil
@@ -260,6 +268,66 @@ func TestOpenCodeEngine_ProbeStatusTransitions(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if probe.Status != "waiting_for_input" || probe.Summary != "Choose database" {
+			t.Fatalf("unexpected probe: %+v", probe)
+		}
+	})
+
+	t.Run("pending question on active session -> waiting_for_input", func(t *testing.T) {
+		mock := &mockOpenCodeClient{
+			session:   &opencode.SessionInfo{ID: "ses_1", Agent: "build"},
+			activeMap: map[string]opencode.SessionActive{"ses_1": {Type: "running"}},
+			questions: []opencode.QuestionRequest{{
+				ID: "q1",
+				Questions: []opencode.QuestionItem{{
+					Header:   "Database",
+					Question: "Which database should I use?",
+					Options:  []opencode.QuestionOption{{Label: "Postgres"}, {Label: "SQLite"}},
+				}},
+			}},
+		}
+		eng := NewOpenCodeEngineWithClient(mock, OpenCodeEngineOptions{})
+		probe, err := eng.ProbeStatus(context.Background(), "", "ses_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if probe.Status != "waiting_for_input" || probe.Working || probe.Event != "waiting_for_input" {
+			t.Fatalf("unexpected probe: %+v", probe)
+		}
+		if probe.Summary != "Which database should I use?" {
+			t.Fatalf("unexpected summary: %q", probe.Summary)
+		}
+	})
+
+	t.Run("pending question on idle succeeded session -> waiting_for_input", func(t *testing.T) {
+		mock := &mockOpenCodeClient{
+			session: &opencode.SessionInfo{ID: "ses_1", Agent: "build", Outcome: "succeeded"},
+			questions: []opencode.QuestionRequest{{
+				ID:        "q1",
+				Questions: []opencode.QuestionItem{{Question: "Continue with the migration?"}},
+			}},
+		}
+		eng := NewOpenCodeEngineWithClient(mock, OpenCodeEngineOptions{})
+		probe, err := eng.ProbeStatus(context.Background(), "", "ses_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if probe.Status != "waiting_for_input" || probe.Working || probe.Summary != "Continue with the migration?" {
+			t.Fatalf("unexpected probe: %+v", probe)
+		}
+	})
+
+	t.Run("question endpoint error falls through to running", func(t *testing.T) {
+		mock := &mockOpenCodeClient{
+			session:      &opencode.SessionInfo{ID: "ses_1", Agent: "build"},
+			activeMap:    map[string]opencode.SessionActive{"ses_1": {Type: "running"}},
+			questionsErr: errors.New("not found"),
+		}
+		eng := NewOpenCodeEngineWithClient(mock, OpenCodeEngineOptions{})
+		probe, err := eng.ProbeStatus(context.Background(), "", "ses_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if probe.Status != "running" || !probe.Working {
 			t.Fatalf("unexpected probe: %+v", probe)
 		}
 	})
@@ -430,6 +498,70 @@ func TestOpenCodeEngine_CaptureFormatting(t *testing.T) {
 	asstIdx := strings.Index(out, "[assistant]\nDone refactoring.")
 	if userIdx == -1 || asstIdx == -1 || userIdx > asstIdx {
 		t.Fatalf("expected chronological user -> assistant ordering in capture:\n%s", out)
+	}
+}
+
+func TestOpenCodeEngine_CaptureQuestionFormatting(t *testing.T) {
+	mock := &mockOpenCodeClient{
+		session: &opencode.SessionInfo{ID: "ses_q", Agent: "build"},
+		questions: []opencode.QuestionRequest{{
+			ID: "q1",
+			Questions: []opencode.QuestionItem{{
+				Header:   "Database",
+				Question: "Which database should I use?",
+				Options:  []opencode.QuestionOption{{Label: "Postgres"}, {Label: "SQLite"}},
+			}},
+		}},
+		messages: []opencode.MessageInfo{
+			{ID: "m1", Type: "user", Text: "Set up storage"},
+			{ID: "m2", Type: "assistant", Content: []opencode.MessagePart{{
+				Type:  "tool",
+				Name:  "question",
+				State: []byte(`{"input":{"questions":[{"header":"Database","question":"Which database should I use?","options":[{"label":"Postgres"},{"label":"SQLite"}]}]}}`),
+			}}},
+		},
+	}
+	eng := NewOpenCodeEngineWithClient(mock, OpenCodeEngineOptions{})
+	out, err := eng.Capture(context.Background(), "", "ses_q", 0)
+	if err != nil {
+		t.Fatalf("Capture failed: %v", err)
+	}
+	if !strings.Contains(out, "[question pending]") {
+		t.Fatalf("missing pending question block:\n%s", out)
+	}
+	if !strings.Contains(out, "Which database should I use?") || !strings.Contains(out, "- Postgres") || !strings.Contains(out, "- SQLite") {
+		t.Fatalf("missing question text or options:\n%s", out)
+	}
+	if !strings.Contains(out, "[assistant]\nDatabase\nWhich database should I use?") {
+		t.Fatalf("missing question text from tool part in assistant message:\n%s", out)
+	}
+	if strings.Index(out, "[user]\nSet up storage") > strings.Index(out, "[assistant]") {
+		t.Fatalf("expected messages before pending block:\n%s", out)
+	}
+}
+
+func TestOpenCodeEngine_CaptureQuestionToolPartFallback(t *testing.T) {
+	mock := &mockOpenCodeClient{
+		session: &opencode.SessionInfo{ID: "ses_q", Agent: "build"},
+		messages: []opencode.MessageInfo{
+			{ID: "m1", Type: "assistant", Content: []opencode.MessagePart{{
+				Type:  "tool",
+				Tool:  "question",
+				Input: []byte(`{"questions":[{"question":"Pick a target branch","options":[{"label":"main"},{"label":"develop"}]}]}`),
+			}}},
+		},
+		questionsErr: errors.New("endpoint unsupported"),
+	}
+	eng := NewOpenCodeEngineWithClient(mock, OpenCodeEngineOptions{})
+	out, err := eng.Capture(context.Background(), "", "ses_q", 0)
+	if err != nil {
+		t.Fatalf("Capture failed: %v", err)
+	}
+	if strings.Contains(out, "[question pending]") {
+		t.Fatalf("pending block should not appear when question lookup fails:\n%s", out)
+	}
+	if !strings.Contains(out, "Pick a target branch") || !strings.Contains(out, "- develop") {
+		t.Fatalf("missing question text from tool part:\n%s", out)
 	}
 }
 
