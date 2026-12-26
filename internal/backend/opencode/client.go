@@ -30,6 +30,7 @@ type Client interface {
 	ListMessages(ctx context.Context, sessionID string, limit int, order string) ([]MessageInfo, error)
 	ListPermissions(ctx context.Context, sessionID string) ([]PermissionRequest, error)
 	ListForms(ctx context.Context, sessionID string) ([]FormRequest, error)
+	ListQuestions(ctx context.Context, sessionID string) ([]QuestionRequest, error)
 	SubscribeEvents(ctx context.Context, types []string) (<-chan SSEEvent, error)
 	CreateWorktree(ctx context.Context, req WorktreeCreateRequest) (*WorktreeInfo, error)
 	ListWorktrees(ctx context.Context, projectID string) ([]WorktreeDirectory, error)
@@ -366,6 +367,19 @@ func (c *HTTPClient) ListForms(ctx context.Context, sessionID string) ([]FormReq
 		Data []FormRequest `json:"data"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sessionID)+"/form", nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Data, nil
+}
+
+func (c *HTTPClient) ListQuestions(ctx context.Context, sessionID string) ([]QuestionRequest, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, fmt.Errorf("opencode list questions: sessionID is required")
+	}
+	var resp struct {
+		Data []QuestionRequest `json:"data"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sessionID)+"/question", nil, nil, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Data, nil
